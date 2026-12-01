@@ -13,6 +13,8 @@ const data = { data: [row], summary: [{ workerId: 'worker', employeeId: 'EMP001'
 let stateIndex, csvBlob;
 const states = ['monthly', '2024-01-31', '2024-02-01', '2024-01', '', '', 0, data, '', Date.parse('2024-02-01T01:00:00Z')];
 const context = { React, Date, console, Blob, URL: { createObjectURL: b => { csvBlob = b; return 'blob:test'; }, revokeObjectURL() {} }, document: { createElement: () => ({ click() {} }) }, API_URL: '', useEffect() {}, useState: () => [states[stateIndex++], () => {}] };
+context.useCallback = callback => callback;
+context.AttendanceBiometrics = () => React.createElement('section', null, 'Biometric attendance');
 vm.createContext(context); vm.runInContext(code + '\nglobalThis.Page=Attendance;', context);
 function render(role) { stateIndex = 0; return context.Page({ user: { role } }); }
 const superTree = render('superadmin');

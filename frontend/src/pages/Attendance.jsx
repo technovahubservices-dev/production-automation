@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { API_URL } from '../config/api';
+import AttendanceBiometrics from './AttendanceBiometrics';
 import './Attendance.css';
 
 const indiaToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -20,6 +21,7 @@ export default function Attendance({ user }) {
   const [employeeId, setEmployeeId] = useState('');
   const [status, setStatus] = useState('');
   const [reload, setReload] = useState(0);
+  const refresh = useCallback(() => setReload(value => value + 1), []);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [now, setNow] = useState(() => Date.now());
@@ -51,12 +53,13 @@ export default function Attendance({ user }) {
   return <main className="attendancePage">
     <h1>Employee attendance</h1>
     <p>Check In / Check Out · India time · Overnight hours belong to the check-in date.</p>
+    <AttendanceBiometrics user={user} onRecorded={refresh} />
     <div className="attendanceControls">
       {superadmin && <label>Report<select value={period} onChange={e => setPeriod(e.target.value)}><option value="daily">Daily</option><option value="monthly">Monthly</option></select></label>}
       {superadmin ? <label>{period === 'monthly' ? 'Month' : 'Date'}<input type={period === 'monthly' ? 'month' : 'date'} value={period === 'monthly' ? month : date} onChange={e => period === 'monthly' ? setMonth(e.target.value) : setDate(e.target.value)} /></label> : <strong>Today: {today}</strong>}
       <label>Employee ID<input value={employeeId} onChange={e => setEmployeeId(e.target.value.toUpperCase())} placeholder="All employees" /></label>
       <label>Session status<select value={status} onChange={e => setStatus(e.target.value)}><option value="">All sessions</option><option>Checked In</option><option>Checked Out</option></select></label>
-      <button onClick={() => setReload(v => v + 1)}>Refresh</button>
+      <button onClick={refresh}>Refresh</button>
     </div>
     {error && <p role="alert">{error}</p>}
     {!error && !result && <p role="status">Loading attendance…</p>}

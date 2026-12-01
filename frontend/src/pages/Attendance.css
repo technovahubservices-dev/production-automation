@@ -11,3 +11,14 @@
 .attendanceTable th { background: #edf1f2; font-size: 13px; }
 .attendanceTable small { display: block; margin-top: 6px; }
 .attendancePage [role=alert] { padding: 14px; background: #fff0eb; color: #8a3020; }
+.attendanceBiometrics { margin: 24px 0; padding: 20px; background: white; border: 1px solid #dde2e4; border-radius: 10px; }
+.attendanceBiometrics h2 { margin: 0 0 16px; }
+.attendanceBiometricGrid { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 24px; }
+.attendanceBiometricActions { margin: 10px 0; }
+.attendanceBiometricWorkflow .attendanceBiometricActions:first-child { margin-top: 0; }
+.attendanceCameraFrame { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 8px; background: #edf1f2; }
+.attendanceCameraFrame video { width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); }
+.attendanceCameraFrame span { position: absolute; text-align: center; padding: 8px 12px; border-radius: 6px; background: #edf1f2; }
+.attendanceBiometrics .attendancePrimary { background: #24343b; color: white; border-color: #24343b; }
+.attendanceBiometrics button:disabled { opacity: .55; cursor: default; }
+@media (max-width: 760px) { .attendanceBiometricGrid { grid-template-columns: minmax(0, 1fr); gap: 12px; } }

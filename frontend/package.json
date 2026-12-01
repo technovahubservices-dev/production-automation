@@ -4,16 +4,25 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/attendance-models.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/attendance-models.mjs",
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "13.3.0",
+    "face-api.js": "0.22.2",
     "lucide-react": "^1.49.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "recharts": "^3.10.1"
+  },
+  "overrides": {
+    "@tensorflow/tfjs-core": {
+      "node-fetch": "2.7.0"
+    }
   },
   "devDependencies": {
     "@types/react": "^19.2.18",

@@ -3,7 +3,7 @@ const cors = require("cors");
 const { corsOptions } = require('./config/cors');
 
 // Keep the HTTP stack testable without loading .env or connecting to MongoDB.
-function createApp(env = process.env) {
+function createApp(env = process.env, attendanceBiometrics = null) {
   const app = express();
 
   app.use(cors(corsOptions(env)));
@@ -13,6 +13,7 @@ function createApp(env = process.env) {
   });
 
   app.use(express.json({ verify: (req, _res, buffer) => { req.rawBody = buffer.toString('utf8'); } }));
+  if (attendanceBiometrics) app.use('/api/attendance/verification', attendanceBiometrics);
   app.use('/api/attendance', require('./routes/attendanceRoutes'));
 
   app.get("/", (req, res) => {

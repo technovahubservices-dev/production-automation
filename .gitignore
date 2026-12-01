@@ -16,6 +16,8 @@ node_modules
 !.env.example
 !frontend/.env.production
 dist
+frontend/public/attendance-models/*
+!frontend/public/attendance-models/LICENSE.face-api.txt
 .vercel/
 dist-ssr
 *.local

@@ -1,10 +1,12 @@
 const mongoose = require("mongoose");
 const dotenv = require("dotenv");
 const { createApp } = require('./app');
+const { startAttendanceBiometrics } = require('./services/startAttendanceBiometrics');
 
 dotenv.config();
 
-const app = createApp();
+// Register the Starlit models before initializing their indexes.
+require('./routes/attendanceRoutes');
 
 const PORT = process.env.PORT || 5000;
 
@@ -16,6 +18,8 @@ mongoose
       if (!hello.setName && hello.msg !== 'isdbgrid') throw new Error('Attendance requires a MongoDB replica set.');
       await Promise.all(['AttendanceSession', 'AttendanceEvent', 'AttendanceCursor'].map(name => mongoose.model(name).init()));
     }
+    const biometrics = await startAttendanceBiometrics();
+    const app = createApp(process.env, biometrics?.router);
     console.log("MongoDB connected successfully");
 
     app.listen(PORT, () => {

@@ -1,4 +1,6 @@
-# Local Starlit + SecureVerify attendance
+# Legacy standalone SecureVerify integration
+
+For face enrollment and attendance inside Starlit itself, follow [Native biometric attendance](./NATIVE_ATTENDANCE.md). The instructions below describe the earlier two-application setup and its regression tests.
 
 Attendance is separate from production WorkEntries. This integration does not change production hours, output calculations, historical records, settings, or employee-management permissions. It is a biometric prototype, not a production attendance assurance system.
 

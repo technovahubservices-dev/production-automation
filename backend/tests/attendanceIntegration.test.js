@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const express = require('express');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
@@ -13,6 +14,7 @@ const AttendanceSession = require('../models/AttendanceSession');
 const AttendanceEvent = require('../models/AttendanceEvent');
 const AttendanceCursor = require('../models/AttendanceCursor');
 const { canonical } = require('../middleware/biometricServiceAuth');
+const { startAttendanceBiometrics } = require('../services/startAttendanceBiometrics');
 
 // Minimal CBOR encoder for an actual ES256 virtual authenticator, without mocking verification.
 function cbor(value) {
@@ -46,17 +48,28 @@ function authenticator(rpID = 'localhost') {
   };
 }
 
+async function settleAttendance(attendance, readReceipt) {
+  for (let attempt = 0; attendance?.state === 'pending' && attempt < 40; attempt++) {
+    await delay(100);
+    attendance = await readReceipt();
+  }
+  assert.ok(['delivered', 'rejected'].includes(attendance?.state), JSON.stringify(attendance));
+  return attendance;
+}
+
 test('isolated replica-set integration: signed attendance, real WebAuthn, reports, concurrency and retries', { timeout: 300000 }, async t => {
   // Never read either project's .env or connect to a user-supplied database.
   const previous = { ...process.env };
   const secret = crypto.randomBytes(32).toString('hex');
   Object.assign(process.env, { BIOMETRIC_SERVICE_SECRET: secret, BIOMETRIC_INTEGRATION_ENABLED: 'true', STARLIT_INTEGRATION_ENABLED: 'true', ADMIN_ENROLL_KEY: crypto.randomBytes(32).toString('hex'), DEMO_MODE: 'false', ORIGIN: 'http://localhost:5174', RP_ID: 'localhost', JWT_SECRET: 'isolated-attendance-test-secret' });
   const repl = await MongoMemoryReplSet.create({ binary: { version: '8.0.17', downloadDir: path.resolve(__dirname, '../../.test-mongodb') }, replSet: { count: 1 }, instanceOpts: [{ ip: '127.0.0.1' }] });
-  let starlitServer, bioServer, bioMongoose;
+  let starlitServer, bioServer, bioMongoose, native;
   try {
     await mongoose.connect(repl.getUri('starlit_test'));
     await Promise.all([Worker, User, WorkEntry, AttendanceSession, AttendanceEvent, AttendanceCursor].map(model => model.init()));
+    native = await startAttendanceBiometrics({ BIOMETRIC_INTEGRATION_ENABLED: 'true', BIOMETRIC_MONGO_URI: repl.getUri('starlit_biometrics_test') });
     const app = express(); app.use(express.json({ verify: (req, _res, b) => { req.rawBody = b.toString(); } }));
+    app.use('/api/attendance/verification', native.router);
     app.use('/api/attendance', require('../routes/attendanceRoutes'));
     starlitServer = app.listen(0, '127.0.0.1'); await new Promise(resolve => starlitServer.once('listening', resolve));
     const base = `http://127.0.0.1:${starlitServer.address().port}`;
@@ -120,6 +133,66 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       assert.equal((await signed(event(10, 'CHECK_IN', '2024-02-01T07:00:00.000Z'))).body.data.code, 'EMPLOYEE_UNAVAILABLE');
       await Worker.updateOne({ _id: worker._id }, { $set: { status: 'Active' } });
       assert.equal((await signed({ ...event(11, 'CHECK_IN', '2024-02-01T08:00:00.000Z'), employeeId: 'WRONG' })).body.data.code, 'EMPLOYEE_UNAVAILABLE');
+    });
+    await t.test('native Attendance verifies signed passkeys, rejects unauthorized writes, and updates both reports', async () => {
+      const employeeId = 'EMP-NATIVE';
+      const origin = 'http://localhost:5173';
+      const faceDescriptor = Array.from({ length: 128 }, (_, index) => index / 128);
+      const device = authenticator();
+      const worker = await Worker.create({ employeeId, name: 'Native Employee' });
+      const request = async (route, body, account = admin) => {
+        const response = await fetch(`${base}/api/attendance/verification${route}`, {
+          method: body ? 'POST' : 'GET',
+          headers: { ...(body && { 'Content-Type': 'application/json' }),
+            ...(account && { Authorization: `Bearer ${jwt.sign({ id: account._id }, process.env.JWT_SECRET)}` }) },
+          body: body ? JSON.stringify({ employeeId, ...body }) : undefined,
+        });
+        return { status: response.status, body: await response.json() };
+      };
+      assert.equal((await request('/enroll', { faceDescriptor }, null)).status, 401);
+      assert.equal((await request('/enroll', { employeeId: 'MISSING', faceDescriptor })).status, 404);
+      assert.equal((await request('/enroll', { faceDescriptor })).status, 200);
+      const registration = (await request('/passkey/register/options', {})).body;
+      const response = device.register(registration, origin);
+      assert.equal((await request('/passkey/register/verify', { sessionId: registration.sessionId, response }, superadmin)).status, 401);
+      assert.equal((await request('/passkey/register/verify', { sessionId: registration.sessionId, response })).status, 200);
+
+      async function authorize(action, assertionOrigin = origin, flags) {
+        const options = (await request('/passkey/auth/options', { action })).body;
+        return { sessionId: options.sessionId, action, verified: await request('/passkey/auth/verify', { sessionId: options.sessionId, action,
+          response: device.authenticate(options, assertionOrigin, flags) }) };
+      }
+      assert.equal((await request('/face/verify', { action: 'CHECK_IN', faceDescriptor })).status, 401);
+      assert.equal((await authorize('CHECK_IN', 'https://foreign.test')).verified.status, 401);
+      assert.equal((await authorize('CHECK_IN', origin, 0x01)).verified.status, 401);
+      const { sessionId, action, verified } = await authorize('CHECK_IN');
+      assert.equal(verified.status, 200, JSON.stringify(verified.body));
+      assert.equal((await request('/face/verify', { sessionId, action, faceDescriptor: Array(128).fill(-1) })).status, 401);
+      assert.equal(await AttendanceSession.countDocuments({ workerId: worker._id }), 0);
+
+      async function record(action, expectedCode) {
+        const { sessionId, verified } = await authorize(action);
+        assert.equal(verified.status, 200, JSON.stringify(verified.body));
+        const input = { sessionId, action, faceDescriptor };
+        assert.equal((await request('/face/verify', input, superadmin)).status, 401);
+        const completed = await request('/face/verify', input);
+        assert.equal(completed.status, 200, JSON.stringify(completed.body));
+        assert.equal((await request('/face/verify', input)).status, 401);
+        assert.equal((await request(`/receipt/${sessionId}`, null, superadmin)).status, 404);
+        const attendance = await settleAttendance(completed.body.attendance, async () => (await request(`/receipt/${sessionId}`)).body.attendance);
+        assert.equal(attendance.result.code, expectedCode);
+        assert.equal((await request(`/receipt/${sessionId}`)).body.attendance.result.code, expectedCode);
+        return attendance.result.session;
+      }
+      const opened = await record('CHECK_IN', 'CHECKED_IN');
+      await record('CHECK_IN', 'ALREADY_CHECKED_IN');
+      const closed = await record('CHECK_OUT', 'CHECKED_OUT');
+      assert.equal(opened._id, closed._id);
+      assert.ok(closed.durationMs > 0);
+      assert.equal((await report(`date=${closed.attendanceDate}&employeeId=${employeeId}`)).body.data[0].status, 'Checked Out');
+      assert.equal((await report(`month=${closed.attendanceDate.slice(0, 7)}&employeeId=${employeeId}`)).body.summary[0].totalMs, closed.durationMs);
+      await Worker.updateOne({ _id: worker._id }, { $set: { status: 'Inactive' } });
+      assert.equal((await request('/passkey/auth/options', { action: 'CHECK_IN' })).status, 404);
     });
     bioMongoose = (await import('../../../biometric/backend/node_modules/mongoose/index.js')).default;
     await bioMongoose.connect(repl.getUri('biometric_test'));
@@ -210,6 +283,7 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       await new Promise(resolve => productionServer.once('listening', resolve));
       // Startup validates the production target; all test service requests stay on the isolated receiver.
       process.env.STARLIT_API_URL = base;
+      let productionNative, productionNativeServer;
       try {
         const productionBase = `http://127.0.0.1:${productionServer.address().port}`;
         const request = async (route, body, origin = 'https://technovahub.in', admin = false) => {
@@ -237,7 +311,34 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
         }
         const rows = await AttendanceSession.find({ workerId: worker._id }).lean();
         assert.equal(rows.length, 1); assert.equal(rows[0].status, 'Checked Out'); assert.ok(rows[0].durationMs > 0);
+
+        productionNative = await startAttendanceBiometrics({ NODE_ENV: 'production', BIOMETRIC_INTEGRATION_ENABLED: 'true',
+          BIOMETRIC_MONGO_URI: repl.getUri('biometric_test') });
+        productionNativeServer = require('../app').createApp(process.env, productionNative.router).listen(0, '127.0.0.1');
+        await new Promise(resolve => productionNativeServer.once('listening', resolve));
+        const employeeId = 'EMP003';
+        const origin = 'https://www.technovahub.in';
+        const nativeRequest = async (route, body) => {
+          const result = await fetch(`http://127.0.0.1:${productionNativeServer.address().port}/api/attendance/verification${route}`, {
+            method: body ? 'POST' : 'GET', headers: { ...(body && { 'Content-Type': 'application/json' }), Origin: origin,
+              Authorization: `Bearer ${jwt.sign({ id: admin._id }, process.env.JWT_SECRET)}` },
+            body: body ? JSON.stringify({ employeeId, action: 'CHECK_IN', ...body }) : undefined,
+          });
+          return { status: result.status, body: await result.json() };
+        };
+        options = (await nativeRequest('/passkey/auth/options', {})).body;
+        assert.equal(options.rpId, 'technovahub.in');
+        assert.equal(options.allowCredentials[0].id, device.id);
+        const assertion = { sessionId: options.sessionId, response: device.authenticate(options, origin) };
+        assert.equal((await request('/passkey/auth/verify', { ...assertion, employeeId, action: 'CHECK_IN' }, origin)).status, 401);
+        assert.equal((await nativeRequest('/passkey/auth/verify', assertion)).status, 200);
+        const nativeCheckIn = await nativeRequest('/face/verify', { sessionId: options.sessionId, faceDescriptor: Array(128).fill(0) });
+        assert.equal(nativeCheckIn.status, 200, JSON.stringify(nativeCheckIn.body));
+        const attendance = await settleAttendance(nativeCheckIn.body.attendance, async () => (await nativeRequest(`/receipt/${options.sessionId}`)).body.attendance);
+        assert.equal(attendance.result.code, 'CHECKED_IN');
       } finally {
+        if (productionNativeServer) await new Promise(resolve => productionNativeServer.close(resolve));
+        if (productionNative) await productionNative.close();
         await new Promise(resolve => productionServer.close(resolve));
         for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
         Object.assign(process.env, saved);
@@ -246,6 +347,7 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
   } finally {
     if (bioServer) await new Promise(resolve => bioServer.close(resolve));
     if (starlitServer) await new Promise(resolve => starlitServer.close(resolve));
+    if (native) await native.close();
     if (bioMongoose) await bioMongoose.disconnect();
     await mongoose.disconnect(); await repl.stop();
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];

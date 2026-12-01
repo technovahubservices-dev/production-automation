@@ -17,6 +17,12 @@ services:
         value: production
       - key: BIOMETRIC_INTEGRATION_ENABLED
         value: "true"
+      - key: BIOMETRIC_MONGO_URI
+        sync: false
+      - key: BIOMETRIC_RP_ID
+        value: technovahub.in
+      - key: BIOMETRIC_ORIGINS
+        value: https://technovahub.in,https://www.technovahub.in
       - key: MONGO_URI
         sync: false
       - key: JWT_SECRET
