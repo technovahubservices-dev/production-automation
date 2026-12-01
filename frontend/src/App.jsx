@@ -1,8 +1,9 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useSettings } from "./context/SettingsContext";
 
 import {
   BarChart3,
+  ChartNoAxesCombined,
   ClipboardPlus,
   FileText,
   Gauge,
@@ -24,6 +25,9 @@ import Login from "./pages/Login";
 import "./App.css";
 
 const IntelligenceDashboard = lazy(() => import("./pages/Dashboard"));
+const SmartDashboard = lazy(() => import("./features/smart-dashboard/SmartDashboard"));
+const smartPath = "/smart-dashboard";
+const isSmartPath = () => window.location.pathname.replace(/\/$/, "") === smartPath;
 
 function App() {
   // =====================================================
@@ -59,6 +63,40 @@ function App() {
 
   const [currentPage, setCurrentPage] = useState("overview");
   const [selectedDepartment, setSelectedDepartment] = useState(null);
+  const [smartRoute, setSmartRoute] = useState(isSmartPath);
+  const smartDashboardAllowed = user?.role === "superadmin";
+  const visiblePage = smartRoute && smartDashboardAllowed ? "smart-dashboard" : currentPage;
+
+  useEffect(() => {
+    const syncPath = () => setSmartRoute(isSmartPath());
+    window.addEventListener("popstate", syncPath);
+    return () => window.removeEventListener("popstate", syncPath);
+  }, []);
+
+  useEffect(() => {
+    if (user && !smartDashboardAllowed && smartRoute) {
+      window.history.replaceState(null, "", "/");
+      setSmartRoute(false);
+    }
+  }, [user, smartDashboardAllowed, smartRoute]);
+
+  const denySmartDashboard = useCallback(() => {
+    if (!isSmartPath()) return;
+    window.history.replaceState(null, "", "/");
+    setSmartRoute(false);
+  }, []);
+
+  const leaveSmartDashboard = () => {
+    if (!isSmartPath()) return;
+    window.history.pushState(null, "", "/");
+    setSmartRoute(false);
+  };
+
+  const openSmartDashboard = () => {
+    if (!smartDashboardAllowed || isSmartPath()) return;
+    window.history.pushState(null, "", smartPath);
+    setSmartRoute(true);
+  };
 
   // =====================================================
   // LOGIN
@@ -74,14 +112,14 @@ function App() {
   // LOGOUT
   // =====================================================
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
 
     setUser(null);
     setSelectedDepartment(null);
     setCurrentPage("overview");
-  };
+  }, []);
 
   // =====================================================
   // DEPARTMENT
@@ -97,6 +135,7 @@ function App() {
   // =====================================================
 
   const goToOverview = () => {
+    leaveSmartDashboard();
     setSelectedDepartment(null);
     setCurrentPage("overview");
   };
@@ -106,6 +145,7 @@ function App() {
   // =====================================================
 
   const openWorkEntry = () => {
+    leaveSmartDashboard();
     setSelectedDepartment(null);
     setCurrentPage("workEntry");
   };
@@ -115,6 +155,7 @@ function App() {
   // =====================================================
 
   const navigateTo = (page) => {
+    leaveSmartDashboard();
     setSelectedDepartment(null);
     setCurrentPage(page);
   };
@@ -159,8 +200,8 @@ function App() {
           <button
             type="button"
             className={`navItem ${
-              currentPage === "overview" ||
-              currentPage === "department"
+              visiblePage === "overview" ||
+              visiblePage === "department"
                 ? "active"
                 : ""
             }`}
@@ -175,7 +216,7 @@ function App() {
           <button
             type="button"
             className={`navItem ${
-              currentPage === "dashboard" ? "active" : ""
+              visiblePage === "dashboard" ? "active" : ""
             }`}
             onClick={() => navigateTo("dashboard")}
           >
@@ -183,12 +224,20 @@ function App() {
             <span>Dashboard</span>
           </button>
 
+          {smartDashboardAllowed && (
+            <button type="button" className={visiblePage === "smart-dashboard" ? "navItem active" : "navItem"}
+              aria-current={visiblePage === "smart-dashboard" ? "page" : undefined} onClick={openSmartDashboard}>
+              <ChartNoAxesCombined size={18} aria-hidden="true" />
+              <span>Smart Dashboard</span>
+            </button>
+          )}
+
           {/* WORK ENTRY */}
 
           <button
             type="button"
             className={`navItem ${
-              currentPage === "workEntry" ? "active" : ""
+              visiblePage === "workEntry" ? "active" : ""
             }`}
             onClick={openWorkEntry}
           >
@@ -201,7 +250,7 @@ function App() {
           <button
             type="button"
             className={`navItem ${
-              currentPage === "production" ? "active" : ""
+              visiblePage === "production" ? "active" : ""
             }`}
             onClick={() => navigateTo("production")}
           >
@@ -209,13 +258,13 @@ function App() {
             <span>Production</span>
           </button>
 
-          <button type="button" className={`navItem ${currentPage === 'attendance' ? 'active' : ''}`} onClick={() => navigateTo('attendance')}><Users size={18} /><span>Attendance</span></button>
+          <button type="button" className={`navItem ${visiblePage === 'attendance' ? 'active' : ''}`} onClick={() => navigateTo('attendance')}><Users size={18} /><span>Attendance</span></button>
           {/* WORKERS */}
 
           <button
             type="button"
             className={`navItem ${
-              currentPage === "workers" ? "active" : ""
+              visiblePage === "workers" ? "active" : ""
             }`}
             onClick={() => navigateTo("workers")}
           >
@@ -228,7 +277,7 @@ function App() {
           <button
             type="button"
             className={`navItem ${
-              currentPage === "reports" ? "active" : ""
+              visiblePage === "reports" ? "active" : ""
             }`}
             onClick={() => navigateTo("reports")}
           >
@@ -248,7 +297,7 @@ function App() {
   <button
     type="button"
     className={`navItem ${
-      currentPage === "settings" ? "active" : ""
+      visiblePage === "settings" ? "active" : ""
     }`}
     onClick={() => navigateTo("settings")}
   >
@@ -315,19 +364,21 @@ function App() {
             <div className="topDivider"></div>
 
             <strong>
-              {currentPage === "dashboard"
+              {visiblePage === "dashboard"
                 ? "DASHBOARD"
-                : currentPage === "workEntry"
+                : visiblePage === "smart-dashboard"
+                ? "SMART DASHBOARD"
+                : visiblePage === "workEntry"
                 ? "WORK ENTRY"
-                : currentPage === "production"
+                : visiblePage === "production"
                 ? "PRODUCTION CONTROL"
-                : currentPage === "workers"
+                : visiblePage === "workers"
                 ? "WORKFORCE"
-                : currentPage === "attendance"
+                : visiblePage === "attendance"
                 ? "ATTENDANCE"
-                : currentPage === "reports"
+                : visiblePage === "reports"
                 ? "DAILY REPORT"
-                : currentPage === "settings"
+                : visiblePage === "settings"
                 ? "SETTINGS"
                 : selectedDepartment
                 ? `${selectedDepartment} DEPARTMENT`
@@ -364,7 +415,7 @@ function App() {
             OVERVIEW
             ================================================= */}
 
-        {currentPage === "overview" && (
+        {visiblePage === "overview" && (
           <Dashboard
             user={user}
             onDepartmentClick={handleDepartmentClick}
@@ -377,7 +428,7 @@ function App() {
             DASHBOARD
             ================================================= */}
 
-        {currentPage === "dashboard" && (
+        {visiblePage === "dashboard" && (
           <Suspense
             fallback={
               <main className="dashboardPage">
@@ -395,7 +446,13 @@ function App() {
             DEPARTMENT
             ================================================= */}
 
-        {currentPage === "department" &&
+        {visiblePage === "smart-dashboard" && smartDashboardAllowed && (
+          <Suspense fallback={<main className="dashboardPage" role="status">Loading Smart Dashboard?</main>}>
+            <SmartDashboard onSessionExpired={handleLogout} onAccessDenied={denySmartDashboard} />
+          </Suspense>
+        )}
+
+        {visiblePage === "department" &&
           selectedDepartment && (
             <Department
               user={user}
@@ -408,7 +465,7 @@ function App() {
             WORK ENTRY
             ================================================= */}
 
-       {currentPage === "workEntry" && (
+       {visiblePage === "workEntry" && (
   <WorkEntry user={user} />
 )}
 
@@ -416,26 +473,26 @@ function App() {
             PRODUCTION
             ================================================= */}
 
-        {currentPage === "production" && <Production user={user} />}
+        {visiblePage === "production" && <Production user={user} />}
 
         {/* =================================================
             WORKERS
             ================================================= */}
 
-        {currentPage === "workers" && <Workers user={user} />}
-        {currentPage === 'attendance' && <Attendance user={user} onSignInAgain={handleLogout} />}
+        {visiblePage === "workers" && <Workers user={user} />}
+        {visiblePage === 'attendance' && <Attendance user={user} onSignInAgain={handleLogout} />}
 
         {/* =================================================
             REPORTS
             ================================================= */}
 
-        {currentPage === "reports" && <Reports user={user} />}
+        {visiblePage === "reports" && <Reports user={user} />}
 
         {/* =================================================
             SETTINGS
             ================================================= */}
 
-        {currentPage === "settings" &&
+        {visiblePage === "settings" &&
   user.role === "superadmin" && <Settings user={user} />}
       </div>
     </div>

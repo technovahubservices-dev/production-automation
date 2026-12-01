@@ -19,7 +19,17 @@ mongoose
       await Promise.all(['AttendanceSession', 'AttendanceEvent', 'AttendanceCursor'].map(name => mongoose.model(name).init()));
     }
     const biometrics = await startAttendanceBiometrics();
-    const app = createApp(process.env, biometrics?.router);
+    let analytics;
+    if (process.env.SMART_DASHBOARD_ENABLED === "true") {
+      void import("./modules/smart-dashboard/index.mjs")
+        .then(({ startSmartDashboard }) => startSmartDashboard(process.env.MONGO_URI))
+        .then(({ router }) => { analytics = router; })
+        .catch((error) => console.error("Smart Dashboard could not start:", error.name));
+    }
+    const app = createApp(process.env, biometrics?.router, (req, res, next) => {
+      if (analytics) return analytics(req, res, next);
+      res.status(503).json({ error: "Smart Dashboard is unavailable." });
+    });
     console.log("MongoDB connected successfully");
 
     app.listen(PORT, () => {

@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/smart-dashboard",
+      "destination": "/index.html"
+    }
+  ]
+}
