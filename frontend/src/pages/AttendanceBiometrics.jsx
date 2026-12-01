@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { startAuthentication, startRegistration, WebAuthnAbortService } from '@simplewebauthn/browser';
-import { API_URL } from '../config/api';
+import { authenticatedJson } from '../config/api';
 import { attachCamera, cameraError, hasVideoFrame } from '../utils/attendanceCamera';
 
-const verificationUrl = `${API_URL}/api/attendance/verification`;
+const verificationUrl = '/api/attendance/verification';
 const modelUrl = `${import.meta.env.BASE_URL}attendance-models`;
 let faceModels;
 
@@ -16,18 +16,12 @@ function loadFaceModels() {
   return faceModels;
 }
 
-async function api(path, body, signal) {
-  const response = await fetch(`${verificationUrl}${path}`, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${localStorage.getItem('token')}`, ...(body && { 'Content-Type': 'application/json' }) },
-    body: body ? JSON.stringify(body) : undefined,
-    signal,
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok || !data) {
-    throw Object.assign(new Error(data?.message || 'Biometric attendance is unavailable.'), { status: response.status });
-  }
-  return data;
+function api(path, body, signal) {
+  return authenticatedJson(verificationUrl + path, { body, signal });
+}
+
+function isSessionFailure(error) {
+  return error.code === 'AUTHENTICATION_REQUIRED' || error.code === 'ATTENDANCE_SESSION_EXPIRED';
 }
 
 function stopStream(stream) {
@@ -40,7 +34,7 @@ function clearCamera(attempt, stream) {
   stream.current = null;
 }
 
-export default function AttendanceBiometrics({ onRecorded }) {
+export default function AttendanceBiometrics({ onRecorded, onSignInAgain }) {
   const video = useRef(null);
   const stream = useRef(null);
   const cameraAttempt = useRef(0);
@@ -48,6 +42,7 @@ export default function AttendanceBiometrics({ onRecorded }) {
   const request = useRef(null);
   const lookupRequest = useRef(null);
   const [available, setAvailable] = useState(false);
+  const [requiresSignIn, setRequiresSignIn] = useState(false);
   const [availabilityMessage, setAvailabilityMessage] = useState('Connecting to biometric attendance…');
   const [mode, setMode] = useState('attendance');
   const [employeeId, setEmployeeId] = useState('');
@@ -70,11 +65,40 @@ export default function AttendanceBiometrics({ onRecorded }) {
     }
   }, [onRecorded]);
 
+  const stopCamera = useCallback(() => {
+    clearCamera(cameraAttempt, stream);
+    if (video.current) video.current.srcObject = null;
+    setCameraReady(false);
+    setCameraStarting(false);
+  }, []);
+
+  const requireSignIn = useCallback(message => {
+    stopCamera();
+    setAvailable(false);
+    setAvailabilityMessage(message);
+    setRequiresSignIn(true);
+    setAttendance(null);
+  }, [stopCamera]);
+
   useEffect(() => {
     const controller = new AbortController();
-    api('/status', undefined, controller.signal).then(() => setAvailable(true)).catch(e => {
-      if (!controller.signal.aborted) setAvailabilityMessage(e.message);
-    });
+    async function connect() {
+      try {
+        const session = await authenticatedJson('/api/auth/session', { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (!session.success) throw new Error('Could not confirm your login session.');
+        const status = await api('/status', undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        if (status.requiresSignIn) requireSignIn(status.message);
+        else if (status.ok) setAvailable(true);
+        else throw new Error('Biometric attendance is unavailable.');
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        if (isSessionFailure(e)) requireSignIn('Your login session expired. Sign in again.');
+        else setAvailabilityMessage(e.status === 404 ? 'The attendance API is unavailable.' : e.message);
+      }
+    }
+    void connect();
     return () => {
       controller.abort();
       clearCamera(cameraAttempt, stream);
@@ -83,42 +107,46 @@ export default function AttendanceBiometrics({ onRecorded }) {
         WebAuthnAbortService.cancelCeremony();
       }
     };
-  }, []);
+  }, [requireSignIn]);
 
   useEffect(() => {
-    const id = employeeId.trim();
-    if (!id) return;
+    const id = employeeId.trim().toUpperCase();
+    if (!available || !id) return;
     const controller = new AbortController();
     lookupRequest.current = controller;
     const timer = setTimeout(async () => {
       try {
-        const response = await fetch(`${API_URL}/api/attendance/employees?employeeId=${encodeURIComponent(id)}`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+        const result = await authenticatedJson(`/api/attendance/employees?employeeId=${encodeURIComponent(id)}`, {
           signal: controller.signal,
         });
-        if (response.status === 404) {
-          if (!controller.signal.aborted) setLookup({ state: 'missing' });
+        if (controller.signal.aborted) return;
+        const { data, match } = result;
+        if (result.success && !data && (match === 'prefix' || match === 'none')) {
+          setLookup({ state: match === 'prefix' ? 'incomplete' : 'missing' });
           return;
         }
-        if (!response.ok) throw new Error('Employee lookup failed.');
-        const { data } = await response.json();
-        if (controller.signal.aborted) return;
-        if (data?.status !== 'Active' || data.employeeId !== id.toUpperCase() || !data.workerId || !data.name) {
-          setLookup({ state: 'missing' });
-          return;
+        if (!result.success || data?.status !== 'Active' || data.employeeId !== id || !data.workerId || !data.name) {
+          throw new Error('The employee lookup returned an invalid response.');
         }
         setLookup({ state: 'found', employee: data });
         const query = new URLSearchParams({ employeeId: data.employeeId, workerId: data.workerId });
-        const enrollment = await api(`/enrollment?${query}`, undefined, controller.signal).catch(() => null);
+        const enrollment = await api(`/enrollment?${query}`, undefined, controller.signal).catch(e => {
+          if (isSessionFailure(e)) throw e;
+          return null;
+        });
         if (!controller.signal.aborted) {
           setLookup({ state: 'found', employee: { ...data, enrolled: enrollment?.enrolled ?? null } });
         }
-      } catch {
-        if (!controller.signal.aborted) setLookup({ state: 'error' });
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        if (isSessionFailure(e)) requireSignIn(e.message);
+        else setLookup({ state: 'error', message: e.status === 404
+          ? 'The employee lookup API is unavailable.'
+          : 'Employee lookup failed. Re-enter the Employee ID to retry.' });
       }
-    }, 300);
+    }, 500);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [employeeId]);
+  }, [available, employeeId, requireSignIn]);
 
   useEffect(() => {
     if (!pending || !receipt) return;
@@ -134,7 +162,11 @@ export default function AttendanceBiometrics({ onRecorded }) {
         }
       } catch (e) {
         if (controller.signal.aborted) return;
-        if (e.status === 401 || e.status === 403) {
+        if (isSessionFailure(e)) {
+          requireSignIn(e.message);
+          return;
+        }
+        if (e.status === 403) {
           setAttendance(null);
           setError(e.message);
           return;
@@ -145,14 +177,7 @@ export default function AttendanceBiometrics({ onRecorded }) {
     };
     timer = setTimeout(poll, 2500);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [pending, receipt, completeAttendance]);
-
-  function stopCamera() {
-    clearCamera(cameraAttempt, stream);
-    if (video.current) video.current.srcObject = null;
-    setCameraReady(false);
-    setCameraStarting(false);
-  }
+  }, [pending, receipt, completeAttendance, requireSignIn]);
 
   async function startCamera() {
     stopCamera();
@@ -211,7 +236,10 @@ export default function AttendanceBiometrics({ onRecorded }) {
     try {
       await operation({ employeeId: employee.employeeId, workerId: employee.workerId }, (path, body) => api(path, body, controller.signal), controller.signal);
     } catch (e) {
-      if (!controller.signal.aborted) setError(e.message);
+      if (!controller.signal.aborted) {
+        if (isSessionFailure(e)) requireSignIn(e.message);
+        else setError(e.message);
+      }
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setBusy(false);
@@ -228,6 +256,7 @@ export default function AttendanceBiometrics({ onRecorded }) {
     try {
       result = await send('/face/verify', { ...target, sessionId, faceDescriptor });
     } catch (error) {
+      if (error.status && error.status < 500) throw error;
       result = await send(`/receipt/${encodeURIComponent(sessionId)}`).catch(() => null);
       if (!result) throw error;
     }
@@ -258,7 +287,12 @@ export default function AttendanceBiometrics({ onRecorded }) {
   const ready = cameraReady && !cameraStarting && enrollmentLoaded && !locked;
   return <section className="attendanceBiometrics" aria-labelledby="biometric-attendance-title">
     <h2 id="biometric-attendance-title">Biometric attendance</h2>
-    {!available ? <p role="status">{availabilityMessage}</p> : <div className="attendanceBiometricGrid">
+    {!available ? <div>
+      <p role="status">{availabilityMessage}</p>
+      {requiresSignIn && <div className="attendanceControls attendanceBiometricActions">
+        <button type="button" onClick={onSignInAgain}>Sign in again</button>
+      </div>}
+    </div> : <div className="attendanceBiometricGrid">
       <div className="attendanceBiometricCamera">
         <div className="attendanceCameraFrame">
           <video ref={video} autoPlay muted playsInline aria-label="Live camera preview" onError={() => {
@@ -288,8 +322,9 @@ export default function AttendanceBiometrics({ onRecorded }) {
             <div role="status" className={employee ? 'attendanceEmployeeFound' : undefined}>
               {lookup.state === 'loading' && 'Looking up employee…'}
               {employee && 'Employee found'}
+              {lookup.state === 'incomplete' && 'Enter the full Employee ID.'}
               {lookup.state === 'missing' && 'Employee not found'}
-              {lookup.state === 'error' && 'Employee lookup failed. Re-enter the Employee ID to retry.'}
+              {lookup.state === 'error' && lookup.message}
             </div>
             {employee && <div role="status">
               {employee.enrolled === true && 'Face enrolled'}

@@ -12,6 +12,7 @@ const protect = async (req, res, next) => {
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
       return res.status(401).json({
         success: false,
+        code: "AUTHENTICATION_REQUIRED",
         message: "Authentication required.",
       });
     }
@@ -30,6 +31,7 @@ const protect = async (req, res, next) => {
     if (!user) {
       return res.status(401).json({
         success: false,
+        code: "AUTHENTICATION_REQUIRED",
         message: "User account not found.",
       });
     }
@@ -47,6 +49,7 @@ const protect = async (req, res, next) => {
   } catch (error) {
     return res.status(401).json({
       success: false,
+      code: "AUTHENTICATION_REQUIRED",
       message: "Invalid or expired login session.",
     });
   }

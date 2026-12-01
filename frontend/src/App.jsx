@@ -423,7 +423,7 @@ function App() {
             ================================================= */}
 
         {currentPage === "workers" && <Workers user={user} />}
-        {currentPage === 'attendance' && <Attendance user={user} />}
+        {currentPage === 'attendance' && <Attendance user={user} onSignInAgain={handleLogout} />}
 
         {/* =================================================
             REPORTS

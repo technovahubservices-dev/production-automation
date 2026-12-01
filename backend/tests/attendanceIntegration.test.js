@@ -73,6 +73,7 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
     const app = express(); app.use(express.json({ verify: (req, _res, b) => { req.rawBody = b.toString(); } }));
     app.use('/api/attendance/verification', (req, res, next) => native.router(req, res, next));
     app.use('/api/attendance', require('../routes/attendanceRoutes'));
+    app.use('/api/auth', require('../routes/authRoutes'));
     starlitServer = app.listen(0, '127.0.0.1'); await new Promise(resolve => starlitServer.once('listening', resolve));
     const base = `http://127.0.0.1:${starlitServer.address().port}`;
     process.env.STARLIT_API_URL = base;
@@ -174,12 +175,36 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       };
       const workerId = String(worker._id);
       assert.equal((await lookup(employeeId, null)).status, 401);
-      assert.equal((await lookup('MISSING')).status, 404);
+      assert.deepEqual(await lookup('MISSING'), { status: 200, body: { success: true, data: null, match: 'none' } });
+      assert.deepEqual(await lookup(' emp-n '), { status: 200, body: { success: true, data: null, match: 'prefix' } });
+      await Worker.create({ employeeId: 'A', name: 'Short ID worker' });
+      await Worker.create({ employeeId: 'X.+-LONG', name: 'Long ID worker' });
+      assert.equal((await lookup(' a ')).body.data.employeeId, 'A');
+      assert.equal((await lookup('x.+')).body.match, 'prefix');
+      assert.equal((await lookup('x.*')).body.match, 'none');
+      const missingRoute = await fetch(base + '/api/attendance/employee-lookup-typo', { headers: { Authorization: 'Bearer ' + token } });
+      assert.equal(missingRoute.status, 404);
+      assert.doesNotMatch(missingRoute.headers.get('content-type'), /application\/json/);
       assert.deepEqual((await lookup(' emp-native ')).body.data, { workerId, employeeId, name: worker.name, status: 'Active' });
       const enrollmentPath = '/enrollment?' + new URLSearchParams({ employeeId: 'emp-native', workerId });
       const biometricDb = mongoose.connection.useDb('starlit_biometrics_test');
       const expired = jwt.sign({ id: superadmin._id, iat: Math.floor(Date.now() / 1000) - 16 * 60 }, process.env.JWT_SECRET, { expiresIn: '12h' });
-      assert.equal((await request('/status', null, expired)).status, 401);
+      const expiredLogin = jwt.sign({ id: superadmin._id, iat: Math.floor(Date.now() / 1000) - 13 * 3600 }, process.env.JWT_SECRET, { expiresIn: '12h' });
+      const session = bearer => fetch(base + '/api/auth/session', {
+        headers: bearer ? { Authorization: 'Bearer ' + bearer } : {},
+      });
+      assert.equal((await session()).status, 401);
+      assert.equal((await session(expiredLogin)).status, 401);
+      assert.equal((await session(token)).status, 200);
+      assert.equal((await session(expired)).status, 200);
+      assert.equal((await request('/status', null, null)).status, 401);
+      assert.equal((await request('/status', null, expiredLogin)).body.code, 'AUTHENTICATION_REQUIRED');
+      assert.equal((await request('/status', null, adminToken)).status, 403);
+      assert.equal((await request('/status', null, token)).body.ok, true);
+      const expiredStatus = await request('/status', null, expired);
+      assert.equal(expiredStatus.status, 200);
+      assert.equal(expiredStatus.body.requiresSignIn, true);
+      assert.equal((await request(enrollmentPath, null, expired)).body.code, 'ATTENDANCE_SESSION_EXPIRED');
       assert.equal((await request('/enroll', { faceDescriptor }, null)).status, 401);
       assert.equal((await request('/enroll', { faceDescriptor }, adminToken)).status, 403);
       assert.equal((await request('/passkey/auth/options', { action: 'CHECK_IN' }, adminToken)).status, 403);
@@ -218,7 +243,10 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       assert.equal((await authorize('CHECK_IN', origin, 0x01)).verified.status, 401);
       const { sessionId, action, verified } = await authorize('CHECK_IN');
       assert.equal(verified.status, 200, JSON.stringify(verified.body));
-      assert.equal((await request('/face/verify', { sessionId, action, faceDescriptor: Array(128).fill(-1) })).status, 401);
+      const mismatch = await request('/face/verify', { sessionId, action, faceDescriptor: Array(128).fill(-1) });
+      assert.equal(mismatch.status, 401);
+      assert.equal(mismatch.body.message, 'Face does not match the registered employee.');
+      assert.equal(mismatch.body.code, undefined);
       assert.equal(await AttendanceSession.countDocuments({ workerId: worker._id }), 0);
 
       async function record(action, expectedCode) {
@@ -245,7 +273,7 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       const fresh = await authorize('CHECK_IN');
       assert.equal(fresh.verified.status, 200);
       await Worker.updateOne({ _id: worker._id }, { $set: { status: 'Inactive' } });
-      assert.equal((await lookup(employeeId)).status, 404);
+      assert.equal((await lookup(employeeId)).body.match, 'none');
       assert.equal((await request('/enroll', { workerId, faceDescriptor })).status, 404);
       assert.equal((await request('/passkey/auth/options', { action: 'CHECK_IN' })).status, 404);
       assert.equal((await request('/face/verify', { sessionId: fresh.sessionId, action: fresh.action, workerId, faceDescriptor })).status, 404);
@@ -254,7 +282,8 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       const idleToken = jwt.sign({ id: superadmin._id, iat: Math.floor(Date.now() / 1000) - 16 * 60, jti: 'was-active' }, process.env.JWT_SECRET, { expiresIn: '12h' });
       const idleId = crypto.createHash('sha256').update(idleToken).digest('hex');
       await biometricDb.collection('attendanceoperators').insertOne({ _id: idleId, lastUsedAt: new Date(0), expiresAt: new Date(Date.now() + 60_000) });
-      assert.equal((await request('/status', null, idleToken)).status, 401);
+      assert.equal((await request('/status', null, idleToken)).body.requiresSignIn, true);
+      assert.equal((await request('/passkey/auth/options', { action: 'CHECK_IN' }, idleToken)).status, 401);
       assert.equal((await request('/status', null, alternative)).status, 200);
       for (let index = 0; index < 13; index++) {
         const result = await request('/face/verify', { action: 'CHECK_IN', faceDescriptor }, alternative);

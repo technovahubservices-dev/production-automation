@@ -12,6 +12,15 @@ const validDescriptor = value => Array.isArray(value) && value.length === 128 &&
 const operatorIdleMs = 15 * 60_000;
 const fail = (res, message, status = 400) => res.status(status).json({ ok: false, message });
 
+function expiredAttendanceSession(req, res) {
+  const message = 'Attendance session expired. Sign in again.';
+  // An authorized status probe can report expiry without granting a new session.
+  if (req.method === 'GET' && /^\/status\/?$/i.test(req.path)) {
+    return res.json({ ok: true, requiresSignIn: true, message });
+  }
+  return res.status(401).json({ ok: false, code: 'ATTENDANCE_SESSION_EXPIRED', message });
+}
+
 // Retain compatibility with SecureVerify credentials encoded by its original prototype.
 function credentialId(credential) {
   if (credential.format === 'base64url-v1') return credential.credentialID;
@@ -39,18 +48,18 @@ function createAttendanceBiometricRoutes({ connection, models, delivery, config 
     const { iat, exp } = jwt.decode(token);
     const now = new Date();
     const cutoff = new Date(now.getTime() - operatorIdleMs);
-    if (!Number.isFinite(iat) || !Number.isFinite(exp)) return fail(res, 'Sign in again to use biometric attendance.', 401);
+    if (!Number.isFinite(iat) || !Number.isFinite(exp)) return expiredAttendanceSession(req, res);
     const id = crypto.createHash('sha256').update(token).digest('hex');
     const filter = { _id: id, lastUsedAt: { $gte: cutoff } };
     const pollingReceipt = req.method === 'GET' && req.path.toLowerCase().startsWith('/receipt/');
     const active = pollingReceipt ? await AttendanceOperator.exists(filter)
       : (await AttendanceOperator.updateOne(filter, { $max: { lastUsedAt: now } })).matchedCount;
     if (!active) {
-      if (pollingReceipt || iat * 1000 < cutoff.getTime()) return fail(res, 'Attendance session expired. Sign in again.', 401);
+      if (pollingReceipt || iat * 1000 < cutoff.getTime()) return expiredAttendanceSession(req, res);
       const operator = await AttendanceOperator.findOneAndUpdate({ _id: id }, {
         $setOnInsert: { lastUsedAt: now, expiresAt: new Date(exp * 1000) },
       }, { upsert: true, returnDocument: 'after' });
-      if (operator.lastUsedAt < cutoff) return fail(res, 'Attendance session expired. Sign in again.', 401);
+      if (operator.lastUsedAt < cutoff) return expiredAttendanceSession(req, res);
     }
     req.attendanceOperatorSession = id;
     next();

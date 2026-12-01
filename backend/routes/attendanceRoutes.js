@@ -16,20 +16,24 @@ router.get('/checked-in-workers', protect, async (_req, res) => {
     res.status(503).json({ success: false, message: 'Unable to load checked-in employees. Please retry.' });
   }
 });
-async function lookupEmployee(req, res) {
+async function lookupEmployee(req, res, allowPrefix = false) {
   res.set('Cache-Control', 'no-store');
   try {
     const id = req.params.employeeId ?? req.query.employeeId;
     const employeeId = typeof id === 'string' ? id.trim().toUpperCase() : '';
-    if (!employeeId) return res.status(404).json({ success: false, message: 'Active Starlit employee not found.' });
-    const worker = await Worker.findOne({ employeeId, status: 'Active' })
+    const worker = employeeId && await Worker.findOne({ employeeId, status: 'Active' })
       .select('employeeId name status').lean();
-    if (!worker) return res.status(404).json({ success: false, message: 'Active Starlit employee not found.' });
+    if (!worker) {
+      if (!allowPrefix) return res.status(404).json({ success: false, message: 'Active Starlit employee not found.' });
+      const escaped = employeeId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const prefix = employeeId && await Worker.exists({ employeeId: { $regex: '^' + escaped }, status: 'Active' });
+      return res.json({ success: true, data: null, match: prefix ? 'prefix' : 'none' });
+    }
     res.json({ success: true, data: { workerId: String(worker._id), employeeId: worker.employeeId, name: worker.name, status: worker.status } });
   } catch { res.status(500).json({ success: false, message: 'Employee lookup failed.' }); }
 }
-router.get('/employees', protect, lookupEmployee);
-router.get('/employees/:employeeId', biometricServiceAuth, lookupEmployee);
+router.get('/employees', protect, (req, res) => lookupEmployee(req, res, true));
+router.get('/employees/:employeeId', biometricServiceAuth, (req, res) => lookupEmployee(req, res));
 router.post('/biometric', biometricServiceAuth, async (req, res) => {
   try { res.json({ success: true, data: await ingest(req.body) }); }
   catch (error) { res.status(error.status || 503).json({ success: false, message: error.status ? error.message : 'Attendance unavailable. A MongoDB replica set is required; delivery will retry.' }); }

@@ -7,6 +7,9 @@ const { listAccounts, resetPassword } = require("../controllers/passwordControll
 
 // Login
 router.post("/login", login);
+router.get("/session", protect, (_req, res) => {
+  res.set("Cache-Control", "no-store").json({ success: true });
+});
 router.get("/users", protect, superAdminOnly, listAccounts);
 router.patch("/users/:userId/password", protect, superAdminOnly, resetPassword);
 

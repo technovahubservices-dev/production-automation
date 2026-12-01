@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { API_URL } from '../config/api';
+import { authenticatedJson } from '../config/api';
 import AttendanceBiometrics from './AttendanceBiometrics';
 import './Attendance.css';
 
@@ -12,7 +12,7 @@ function downloadCsv(name, columns, rows) {
   const url = URL.createObjectURL(new Blob(['\uFEFF', text], { type: 'text/csv;charset=utf-8' }));
   const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
 }
-export default function Attendance({ user }) {
+export default function Attendance({ user, onSignInAgain }) {
   const superadmin = user?.role === 'superadmin';
   const [period, setPeriod] = useState('daily');
   const [date, setDate] = useState(indiaToday);
@@ -38,9 +38,8 @@ export default function Attendance({ user }) {
         const query = new URLSearchParams(activePeriod === 'monthly' ? { month } : { date: activeDate });
         if (employeeId.trim()) query.set('employeeId', employeeId.trim());
         if (status) query.set('status', status);
-        const response = await fetch(`${API_URL}/api/attendance?${query}`, { signal: controller.signal, headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } });
-        const data = await response.json();
-        if (!response.ok || !data.success) throw new Error(data.message || 'Attendance unavailable.');
+        const data = await authenticatedJson(`/api/attendance?${query}`, { signal: controller.signal });
+        if (!data.success) throw new Error(data.message || 'Attendance unavailable.');
         if (!controller.signal.aborted) setResult(data);
       } catch (e) { if (!controller.signal.aborted) setError(e.message); }
     };
@@ -53,7 +52,7 @@ export default function Attendance({ user }) {
   return <main className="attendancePage">
     <h1>Employee attendance</h1>
     <p>Check In / Check Out · India time · Overnight hours belong to the check-in date.</p>
-    {superadmin && <AttendanceBiometrics onRecorded={refresh} />}
+    {superadmin && <AttendanceBiometrics onRecorded={refresh} onSignInAgain={onSignInAgain} />}
     <div className="attendanceControls">
       {superadmin && <label>Report<select value={period} onChange={e => setPeriod(e.target.value)}><option value="daily">Daily</option><option value="monthly">Monthly</option></select></label>}
       {superadmin ? <label>{period === 'monthly' ? 'Month' : 'Date'}<input type={period === 'monthly' ? 'month' : 'date'} value={period === 'monthly' ? month : date} onChange={e => period === 'monthly' ? setMonth(e.target.value) : setDate(e.target.value)} /></label> : <strong>Today: {today}</strong>}
