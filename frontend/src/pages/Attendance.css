@@ -15,6 +15,12 @@
 .attendanceBiometrics h2 { margin: 0 0 16px; }
 .attendanceBiometricGrid { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 24px; }
 .attendanceBiometricActions { margin: 10px 0; }
+.attendanceBiometricActions button, .attendanceBiometricActions input { min-height: 48px; font-size: 16px; }
+.attendanceBiometricActions button { padding-inline: 16px; }
+.attendanceEmployeeLookup { display: grid; gap: 10px; }
+.attendanceEmployeeLookup input[readonly] { background: #edf1f2; }
+.attendanceEmployeeLookup [role=status]:empty { display: none; }
+.attendanceEmployeeFound { color: #23723e; }
 .attendanceBiometricWorkflow .attendanceBiometricActions:first-child { margin-top: 0; }
 .attendanceCameraFrame { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 8px; background: #edf1f2; }
 .attendanceCameraFrame video { width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); }

@@ -19,9 +19,9 @@ vm.createContext(context); vm.runInContext(code + '\nglobalThis.Page=Attendance;
 function render(role) { stateIndex = 0; return context.Page({ user: { role } }); }
 const superTree = render('superadmin');
 const html = renderToStaticMarkup(superTree);
-assert.match(html, /Monthly summary/); assert.match(html, /2024-01-31: 8.00 h/); assert.match(html, /Checked Out/); assert.match(html, /type="month"/);
+assert.match(html, /Biometric attendance/); assert.match(html, /Monthly summary/); assert.match(html, /2024-01-31: 8.00 h/); assert.match(html, /Checked Out/); assert.match(html, /type="month"/);
 const adminHtml = renderToStaticMarkup(render('admin'));
-assert.match(adminHtml, /Daily summary/); assert.doesNotMatch(adminHtml, /type="month"/); assert.match(adminHtml, /Today: 2024-02-01/);
+assert.doesNotMatch(adminHtml, /Biometric attendance/); assert.match(adminHtml, /Daily summary/); assert.doesNotMatch(adminHtml, /type="month"/); assert.match(adminHtml, /Today: 2024-02-01/);
 function nodes(node) { if (!node || typeof node !== 'object') return []; return [node, ...React.Children.toArray(node.props?.children).flatMap(nodes)]; }
 nodes(superTree).find(n => n.type === 'button' && n.props.children === 'Export sessions CSV').props.onClick();
 const csv = await csvBlob.text();

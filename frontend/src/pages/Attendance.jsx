@@ -53,7 +53,7 @@ export default function Attendance({ user }) {
   return <main className="attendancePage">
     <h1>Employee attendance</h1>
     <p>Check In / Check Out · India time · Overnight hours belong to the check-in date.</p>
-    <AttendanceBiometrics user={user} onRecorded={refresh} />
+    {superadmin && <AttendanceBiometrics onRecorded={refresh} />}
     <div className="attendanceControls">
       {superadmin && <label>Report<select value={period} onChange={e => setPeriod(e.target.value)}><option value="daily">Daily</option><option value="monthly">Monthly</option></select></label>}
       {superadmin ? <label>{period === 'monthly' ? 'Month' : 'Date'}<input type={period === 'monthly' ? 'month' : 'date'} value={period === 'monthly' ? month : date} onChange={e => period === 'monthly' ? setMonth(e.target.value) : setDate(e.target.value)} /></label> : <strong>Today: {today}</strong>}

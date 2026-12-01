@@ -67,9 +67,11 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
   try {
     await mongoose.connect(repl.getUri('starlit_test'));
     await Promise.all([Worker, User, WorkEntry, AttendanceSession, AttendanceEvent, AttendanceCursor].map(model => model.init()));
-    native = await startAttendanceBiometrics({ BIOMETRIC_INTEGRATION_ENABLED: 'true', BIOMETRIC_MONGO_URI: repl.getUri('starlit_biometrics_test') });
+    const nativeEnv = { BIOMETRIC_INTEGRATION_ENABLED: 'true', BIOMETRIC_MONGO_URI: repl.getUri('starlit_biometrics_test'),
+      BIOMETRIC_PILOT_ENABLED: 'true', BIOMETRIC_PILOT_MONGO_URI: 'mongodb://127.0.0.1:1/retired' };
+    native = await startAttendanceBiometrics(nativeEnv);
     const app = express(); app.use(express.json({ verify: (req, _res, b) => { req.rawBody = b.toString(); } }));
-    app.use('/api/attendance/verification', native.router);
+    app.use('/api/attendance/verification', (req, res, next) => native.router(req, res, next));
     app.use('/api/attendance', require('../routes/attendanceRoutes'));
     starlitServer = app.listen(0, '127.0.0.1'); await new Promise(resolve => starlitServer.once('listening', resolve));
     const base = `http://127.0.0.1:${starlitServer.address().port}`;
@@ -81,6 +83,16 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       return { status: response.status, body: await response.json() };
     };
     const [admin, superadmin] = await User.create([{ name: 'Admin', username: 'admin', password: 'test-password', role: 'admin' }, { name: 'Super', username: 'super', password: 'test-password', role: 'superadmin' }]);
+    const otherSuperadmin = await User.create({ name: 'Other operator', username: 'other', password: 'test-password', role: 'superadmin' });
+    const operatorToken = (account, jwtid) => jwt.sign({ id: account._id }, process.env.JWT_SECRET, { expiresIn: '12h', jwtid });
+    await t.test('stale pilot settings cannot enable the retired transport endpoints', async () => {
+      const headers = { Authorization: 'Bearer ' + operatorToken(superadmin, 'retired-pilot') };
+      const url = base + '/api/attendance/verification/pilot';
+      assert.equal((await fetch(url + '/status', { headers })).status, 404);
+      assert.equal((await fetch(url + '/captures', {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '{}',
+      })).status, 404);
+    });
     const report = async (query, user = superadmin) => {
       const response = await fetch(base + '/api/attendance?' + query, { headers: { Authorization: `Bearer ${jwt.sign({ id: user._id }, process.env.JWT_SECRET)}` } });
       return { status: response.status, body: await response.json() };
@@ -140,29 +152,68 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       const faceDescriptor = Array.from({ length: 128 }, (_, index) => index / 128);
       const device = authenticator();
       const worker = await Worker.create({ employeeId, name: 'Native Employee' });
-      const request = async (route, body, account = admin) => {
+      const token = operatorToken(superadmin, 'initial');
+      const alternative = operatorToken(superadmin, 'alternate');
+      const otherToken = operatorToken(otherSuperadmin, 'other-operator');
+      const adminToken = operatorToken(admin, 'admin');
+      const request = async (route, body, bearer = token) => {
         const response = await fetch(`${base}/api/attendance/verification${route}`, {
           method: body ? 'POST' : 'GET',
           headers: { ...(body && { 'Content-Type': 'application/json' }),
-            ...(account && { Authorization: `Bearer ${jwt.sign({ id: account._id }, process.env.JWT_SECRET)}` }) },
+            ...(bearer && { Authorization: `Bearer ${bearer}` }) },
           body: body ? JSON.stringify({ employeeId, ...body }) : undefined,
         });
         return { status: response.status, body: await response.json() };
       };
+      const lookup = async (id, account = admin) => {
+        const response = await fetch(base + '/api/attendance/employees?' + new URLSearchParams({ employeeId: id }), {
+          headers: account ? { Authorization: `Bearer ${jwt.sign({ id: account._id }, process.env.JWT_SECRET)}` } : {},
+        });
+        if (account) assert.equal(response.headers.get('cache-control'), 'no-store');
+        return { status: response.status, body: await response.json() };
+      };
+      const workerId = String(worker._id);
+      assert.equal((await lookup(employeeId, null)).status, 401);
+      assert.equal((await lookup('MISSING')).status, 404);
+      assert.deepEqual((await lookup(' emp-native ')).body.data, { workerId, employeeId, name: worker.name, status: 'Active' });
+      const enrollmentPath = '/enrollment?' + new URLSearchParams({ employeeId: 'emp-native', workerId });
+      const biometricDb = mongoose.connection.useDb('starlit_biometrics_test');
+      const expired = jwt.sign({ id: superadmin._id, iat: Math.floor(Date.now() / 1000) - 16 * 60 }, process.env.JWT_SECRET, { expiresIn: '12h' });
+      assert.equal((await request('/status', null, expired)).status, 401);
       assert.equal((await request('/enroll', { faceDescriptor }, null)).status, 401);
+      assert.equal((await request('/enroll', { faceDescriptor }, adminToken)).status, 403);
+      assert.equal((await request('/passkey/auth/options', { action: 'CHECK_IN' }, adminToken)).status, 403);
+      assert.deepEqual((await request(enrollmentPath)).body, { ok: true, enrolled: false });
+      assert.equal((await request('/passkey/auth/options', { action: 'CHECK_IN' })).body.message, 'Face enrollment required.');
       assert.equal((await request('/enroll', { employeeId: 'MISSING', faceDescriptor })).status, 404);
-      assert.equal((await request('/enroll', { faceDescriptor })).status, 200);
+      assert.equal((await request('/enroll', { workerId: String(new mongoose.Types.ObjectId()), faceDescriptor })).status, 404);
+      const enrollments = await Promise.all(Array.from({ length: 2 }, () => request('/enroll', { employeeId: 'emp-native', workerId, faceDescriptor })));
+      assert.deepEqual(enrollments.map(result => result.status).sort(), [200, 409]);
+      assert.equal(enrollments.find(result => result.status === 200).body.message, 'Face enrolled successfully.');
+      assert.equal(await Worker.countDocuments({ employeeId }), 1);
+      assert.equal(await biometricDb.collection('employees').countDocuments({ employeeId }), 1);
+      assert.equal((await request('/enroll', { workerId, faceDescriptor, replaceExisting: true }, adminToken)).status, 403);
+      assert.equal((await request('/enroll', { workerId, faceDescriptor, replaceExisting: true })).status, 200);
+      assert.equal(await biometricDb.collection('auditlogs').countDocuments({ employeeId, reason: { $in: ['FACE_ENROLLED', 'FACE_REENROLLED'] } }), 2);
       const registration = (await request('/passkey/register/options', {})).body;
       const response = device.register(registration, origin);
-      assert.equal((await request('/passkey/register/verify', { sessionId: registration.sessionId, response }, superadmin)).status, 401);
+      assert.equal((await request('/passkey/register/verify', { sessionId: registration.sessionId, response }, otherToken)).status, 401);
+      assert.equal((await request('/passkey/register/verify', { sessionId: registration.sessionId, response }, alternative)).status, 401);
       assert.equal((await request('/passkey/register/verify', { sessionId: registration.sessionId, response })).status, 200);
+      await native.close();
+      native = await startAttendanceBiometrics(nativeEnv);
+      assert.deepEqual((await request(enrollmentPath)).body, { ok: true, enrolled: true });
 
       async function authorize(action, assertionOrigin = origin, flags) {
         const options = (await request('/passkey/auth/options', { action })).body;
         return { sessionId: options.sessionId, action, verified: await request('/passkey/auth/verify', { sessionId: options.sessionId, action,
           response: device.authenticate(options, assertionOrigin, flags) }) };
       }
-      assert.equal((await request('/face/verify', { action: 'CHECK_IN', faceDescriptor })).status, 401);
+      assert.equal((await request('/face/verify', { action: 'CHECK_IN', faceDescriptor, passkeyAuthenticated: true })).status, 401);
+      const expiring = await authorize('CHECK_IN');
+      assert.equal(expiring.verified.status, 200);
+      await biometricDb.collection('verificationsessions').updateOne({ _id: expiring.sessionId }, { $set: { expiresAt: new Date(0) } });
+      assert.equal((await request('/face/verify', { sessionId: expiring.sessionId, action: 'CHECK_IN', faceDescriptor })).status, 401);
       assert.equal((await authorize('CHECK_IN', 'https://foreign.test')).verified.status, 401);
       assert.equal((await authorize('CHECK_IN', origin, 0x01)).verified.status, 401);
       const { sessionId, action, verified } = await authorize('CHECK_IN');
@@ -174,11 +225,11 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
         const { sessionId, verified } = await authorize(action);
         assert.equal(verified.status, 200, JSON.stringify(verified.body));
         const input = { sessionId, action, faceDescriptor };
-        assert.equal((await request('/face/verify', input, superadmin)).status, 401);
+        assert.equal((await request('/face/verify', input, otherToken)).status, 401);
         const completed = await request('/face/verify', input);
         assert.equal(completed.status, 200, JSON.stringify(completed.body));
         assert.equal((await request('/face/verify', input)).status, 401);
-        assert.equal((await request(`/receipt/${sessionId}`, null, superadmin)).status, 404);
+        assert.equal((await request(`/receipt/${sessionId}`, null, otherToken)).status, 404);
         const attendance = await settleAttendance(completed.body.attendance, async () => (await request(`/receipt/${sessionId}`)).body.attendance);
         assert.equal(attendance.result.code, expectedCode);
         assert.equal((await request(`/receipt/${sessionId}`)).body.attendance.result.code, expectedCode);
@@ -191,8 +242,26 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
       assert.ok(closed.durationMs > 0);
       assert.equal((await report(`date=${closed.attendanceDate}&employeeId=${employeeId}`)).body.data[0].status, 'Checked Out');
       assert.equal((await report(`month=${closed.attendanceDate.slice(0, 7)}&employeeId=${employeeId}`)).body.summary[0].totalMs, closed.durationMs);
+      const fresh = await authorize('CHECK_IN');
+      assert.equal(fresh.verified.status, 200);
       await Worker.updateOne({ _id: worker._id }, { $set: { status: 'Inactive' } });
+      assert.equal((await lookup(employeeId)).status, 404);
+      assert.equal((await request('/enroll', { workerId, faceDescriptor })).status, 404);
       assert.equal((await request('/passkey/auth/options', { action: 'CHECK_IN' })).status, 404);
+      assert.equal((await request('/face/verify', { sessionId: fresh.sessionId, action: fresh.action, workerId, faceDescriptor })).status, 404);
+      assert.equal(await AttendanceSession.countDocuments({ workerId }), 1);
+      // A token issued outside the idle window cannot reactivate its expired attendance session.
+      const idleToken = jwt.sign({ id: superadmin._id, iat: Math.floor(Date.now() / 1000) - 16 * 60, jti: 'was-active' }, process.env.JWT_SECRET, { expiresIn: '12h' });
+      const idleId = crypto.createHash('sha256').update(idleToken).digest('hex');
+      await biometricDb.collection('attendanceoperators').insertOne({ _id: idleId, lastUsedAt: new Date(0), expiresAt: new Date(Date.now() + 60_000) });
+      assert.equal((await request('/status', null, idleToken)).status, 401);
+      assert.equal((await request('/status', null, alternative)).status, 200);
+      for (let index = 0; index < 13; index++) {
+        const result = await request('/face/verify', { action: 'CHECK_IN', faceDescriptor }, alternative);
+        if (result.status === 429) return;
+        assert.equal(result.status, 401);
+      }
+      assert.fail('The failed verification limit did not take effect.');
     });
     bioMongoose = (await import('../../../biometric/backend/node_modules/mongoose/index.js')).default;
     await bioMongoose.connect(repl.getUri('biometric_test'));
@@ -318,14 +387,21 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
         await new Promise(resolve => productionNativeServer.once('listening', resolve));
         const employeeId = 'EMP003';
         const origin = 'https://www.technovahub.in';
+        const nativeToken = operatorToken(superadmin, 'production');
         const nativeRequest = async (route, body) => {
           const result = await fetch(`http://127.0.0.1:${productionNativeServer.address().port}/api/attendance/verification${route}`, {
             method: body ? 'POST' : 'GET', headers: { ...(body && { 'Content-Type': 'application/json' }), Origin: origin,
-              Authorization: `Bearer ${jwt.sign({ id: admin._id }, process.env.JWT_SECRET)}` },
+              Authorization: `Bearer ${nativeToken}` },
             body: body ? JSON.stringify({ employeeId, action: 'CHECK_IN', ...body }) : undefined,
           });
           return { status: result.status, body: await result.json() };
         };
+        const lookup = await fetch(`http://127.0.0.1:${productionNativeServer.address().port}/api/attendance/employees?employeeId=emp003`, {
+          headers: { Origin: origin, Authorization: `Bearer ${jwt.sign({ id: admin._id }, process.env.JWT_SECRET)}` },
+        });
+        assert.equal(lookup.status, 200);
+        assert.equal(lookup.headers.get('access-control-allow-origin'), origin);
+        assert.equal((await lookup.json()).data.workerId, String(worker._id));
         options = (await nativeRequest('/passkey/auth/options', {})).body;
         assert.equal(options.rpId, 'technovahub.in');
         assert.equal(options.allowCredentials[0].id, device.id);

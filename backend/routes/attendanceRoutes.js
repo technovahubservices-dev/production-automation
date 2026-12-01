@@ -16,13 +16,20 @@ router.get('/checked-in-workers', protect, async (_req, res) => {
     res.status(503).json({ success: false, message: 'Unable to load checked-in employees. Please retry.' });
   }
 });
-router.get('/employees/:employeeId', biometricServiceAuth, async (req, res) => {
+async function lookupEmployee(req, res) {
+  res.set('Cache-Control', 'no-store');
   try {
-    const worker = await Worker.findOne({ employeeId: req.params.employeeId.trim().toUpperCase(), status: 'Active' }).lean();
+    const id = req.params.employeeId ?? req.query.employeeId;
+    const employeeId = typeof id === 'string' ? id.trim().toUpperCase() : '';
+    if (!employeeId) return res.status(404).json({ success: false, message: 'Active Starlit employee not found.' });
+    const worker = await Worker.findOne({ employeeId, status: 'Active' })
+      .select('employeeId name status').lean();
     if (!worker) return res.status(404).json({ success: false, message: 'Active Starlit employee not found.' });
     res.json({ success: true, data: { workerId: String(worker._id), employeeId: worker.employeeId, name: worker.name, status: worker.status } });
   } catch { res.status(500).json({ success: false, message: 'Employee lookup failed.' }); }
-});
+}
+router.get('/employees', protect, lookupEmployee);
+router.get('/employees/:employeeId', biometricServiceAuth, lookupEmployee);
 router.post('/biometric', biometricServiceAuth, async (req, res) => {
   try { res.json({ success: true, data: await ingest(req.body) }); }
   catch (error) { res.status(error.status || 503).json({ success: false, message: error.status ? error.message : 'Attendance unavailable. A MongoDB replica set is required; delivery will retry.' }); }

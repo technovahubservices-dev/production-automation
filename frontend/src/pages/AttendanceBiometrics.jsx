@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { startAuthentication, startRegistration, WebAuthnAbortService } from '@simplewebauthn/browser';
 import { API_URL } from '../config/api';
 import { attachCamera, cameraError, hasVideoFrame } from '../utils/attendanceCamera';
@@ -24,7 +24,9 @@ async function api(path, body, signal) {
     signal,
   });
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) throw new Error(data?.message || 'Biometric attendance is unavailable.');
+  if (!response.ok || !data) {
+    throw Object.assign(new Error(data?.message || 'Biometric attendance is unavailable.'), { status: response.status });
+  }
   return data;
 }
 
@@ -38,17 +40,19 @@ function clearCamera(attempt, stream) {
   stream.current = null;
 }
 
-export default function AttendanceBiometrics({ user, onRecorded }) {
-  const admin = ['admin', 'superadmin'].includes(user?.role);
+export default function AttendanceBiometrics({ onRecorded }) {
   const video = useRef(null);
   const stream = useRef(null);
   const cameraAttempt = useRef(0);
   const face = useRef(null);
   const request = useRef(null);
+  const lookupRequest = useRef(null);
   const [available, setAvailable] = useState(false);
   const [availabilityMessage, setAvailabilityMessage] = useState('Connecting to biometric attendance…');
   const [mode, setMode] = useState('attendance');
   const [employeeId, setEmployeeId] = useState('');
+  const [lookup, setLookup] = useState({ state: 'idle' });
+  const employee = lookup.state === 'found' ? lookup.employee : null;
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -57,6 +61,14 @@ export default function AttendanceBiometrics({ user, onRecorded }) {
   const [attendance, setAttendance] = useState(null);
   const receipt = attendance?.receipt;
   const pending = attendance?.state === 'pending';
+  const completeAttendance = useCallback(item => {
+    setAttendance(item);
+    if (item.state === 'delivered') {
+      setEmployeeId('');
+      setLookup({ state: 'idle' });
+      onRecorded();
+    }
+  }, [onRecorded]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -74,6 +86,41 @@ export default function AttendanceBiometrics({ user, onRecorded }) {
   }, []);
 
   useEffect(() => {
+    const id = employeeId.trim();
+    if (!id) return;
+    const controller = new AbortController();
+    lookupRequest.current = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/attendance/employees?employeeId=${encodeURIComponent(id)}`, {
+          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+          signal: controller.signal,
+        });
+        if (response.status === 404) {
+          if (!controller.signal.aborted) setLookup({ state: 'missing' });
+          return;
+        }
+        if (!response.ok) throw new Error('Employee lookup failed.');
+        const { data } = await response.json();
+        if (controller.signal.aborted) return;
+        if (data?.status !== 'Active' || data.employeeId !== id.toUpperCase() || !data.workerId || !data.name) {
+          setLookup({ state: 'missing' });
+          return;
+        }
+        setLookup({ state: 'found', employee: data });
+        const query = new URLSearchParams({ employeeId: data.employeeId, workerId: data.workerId });
+        const enrollment = await api(`/enrollment?${query}`, undefined, controller.signal).catch(() => null);
+        if (!controller.signal.aborted) {
+          setLookup({ state: 'found', employee: { ...data, enrolled: enrollment?.enrolled ?? null } });
+        }
+      } catch {
+        if (!controller.signal.aborted) setLookup({ state: 'error' });
+      }
+    }, 300);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [employeeId]);
+
+  useEffect(() => {
     if (!pending || !receipt) return;
     const controller = new AbortController();
     let timer;
@@ -82,16 +129,23 @@ export default function AttendanceBiometrics({ user, onRecorded }) {
         const data = await api(`/receipt/${encodeURIComponent(receipt)}`, undefined, controller.signal);
         if (controller.signal.aborted) return;
         if (data.attendance.state !== 'pending') {
-          setAttendance(data.attendance);
-          if (data.attendance.state === 'delivered') onRecorded();
+          completeAttendance(data.attendance);
           return;
         }
-      } catch { /* The backend continues delivery while this receipt is pending. */ }
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        if (e.status === 401 || e.status === 403) {
+          setAttendance(null);
+          setError(e.message);
+          return;
+        }
+        // The backend continues delivery while this receipt is pending.
+      }
       if (!controller.signal.aborted) timer = setTimeout(poll, 2500);
     };
     timer = setTimeout(poll, 2500);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [pending, receipt, onRecorded]);
+  }, [pending, receipt, completeAttendance]);
 
   function stopCamera() {
     clearCamera(cameraAttempt, stream);
@@ -147,7 +201,7 @@ export default function AttendanceBiometrics({ user, onRecorded }) {
   }
 
   async function run(operation) {
-    if (request.current || pending) return;
+    if (!employee || request.current || pending) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
@@ -155,7 +209,7 @@ export default function AttendanceBiometrics({ user, onRecorded }) {
     setError('');
     setAttendance(null);
     try {
-      await operation(employeeId.trim(), (path, body) => api(path, body, controller.signal), controller.signal);
+      await operation({ employeeId: employee.employeeId, workerId: employee.workerId }, (path, body) => api(path, body, controller.signal), controller.signal);
     } catch (e) {
       if (!controller.signal.aborted) setError(e.message);
     } finally {
@@ -164,8 +218,8 @@ export default function AttendanceBiometrics({ user, onRecorded }) {
     }
   }
 
-  const verify = action => run(async (id, send, signal) => {
-    const target = { employeeId: id, action };
+  const verify = action => run(async (selectedEmployee, send, signal) => {
+    const target = { ...selectedEmployee, action };
     const { sessionId, ...optionsJSON } = await send('/passkey/auth/options', target);
     const response = await startAuthentication({ optionsJSON });
     await send('/passkey/auth/verify', { ...target, sessionId, response });
@@ -178,26 +232,30 @@ export default function AttendanceBiometrics({ user, onRecorded }) {
       if (!result) throw error;
     }
     if (signal.aborted) return;
-    setAttendance(result.attendance);
     stopCamera();
-    if (result.attendance.state === 'delivered') onRecorded();
+    completeAttendance(result.attendance);
   });
 
-  const enroll = () => run(async (id, send, signal) => {
+  const enroll = () => run(async (selectedEmployee, send, signal) => {
     const faceDescriptor = await captureDescriptor();
-    const result = await send('/enroll', { employeeId: id, faceDescriptor });
-    if (!signal.aborted) { setMessage(result.message); stopCamera(); }
+    const result = await send('/enroll', { ...selectedEmployee, faceDescriptor, replaceExisting: employee.enrolled });
+    if (!signal.aborted) {
+      setLookup({ state: 'found', employee: { ...employee, enrolled: true } });
+      setMessage(result.message);
+      stopCamera();
+    }
   });
 
-  const register = () => run(async (id, send, signal) => {
-    const { sessionId, ...optionsJSON } = await send('/passkey/register/options', { employeeId: id });
+  const register = () => run(async (selectedEmployee, send, signal) => {
+    const { sessionId, ...optionsJSON } = await send('/passkey/register/options', selectedEmployee);
     const response = await startRegistration({ optionsJSON });
-    const result = await send('/passkey/register/verify', { employeeId: id, sessionId, response });
+    const result = await send('/passkey/register/verify', { ...selectedEmployee, sessionId, response });
     if (!signal.aborted) setMessage(result.message);
   });
 
   const locked = busy || pending;
-  const ready = cameraReady && !cameraStarting && Boolean(employeeId.trim()) && !locked;
+  const enrollmentLoaded = typeof employee?.enrolled === 'boolean';
+  const ready = cameraReady && !cameraStarting && enrollmentLoaded && !locked;
   return <section className="attendanceBiometrics" aria-labelledby="biometric-attendance-title">
     <h2 id="biometric-attendance-title">Biometric attendance</h2>
     {!available ? <p role="status">{availabilityMessage}</p> : <div className="attendanceBiometricGrid">
@@ -217,22 +275,44 @@ export default function AttendanceBiometrics({ user, onRecorded }) {
       </div>
       <div className="attendanceBiometricWorkflow">
         <div className="attendanceControls attendanceBiometricActions">
-          <label>Employee ID<input autoComplete="off" autoCapitalize="characters" disabled={locked} value={employeeId} onChange={event => {
-            setEmployeeId(event.target.value.toUpperCase()); setMessage(''); setError(''); setAttendance(null);
-          }} /></label>
-          {admin && <button type="button" aria-pressed={mode === 'enroll'} disabled={locked} onClick={() => {
+          <div className="attendanceEmployeeLookup">
+            <label>Employee ID<input autoComplete="off" autoCapitalize="characters" disabled={locked} value={employeeId} onChange={event => {
+              const id = event.target.value;
+              if (id === employeeId) return;
+              lookupRequest.current?.abort();
+              setEmployeeId(id);
+              setLookup({ state: id.trim() ? 'loading' : 'idle' });
+              setMode('attendance'); setMessage(''); setError(''); setAttendance(null);
+            }} /></label>
+            <label>Employee Name<input readOnly value={employee?.name ?? ''} /></label>
+            <div role="status" className={employee ? 'attendanceEmployeeFound' : undefined}>
+              {lookup.state === 'loading' && 'Looking up employee…'}
+              {employee && 'Employee found'}
+              {lookup.state === 'missing' && 'Employee not found'}
+              {lookup.state === 'error' && 'Employee lookup failed. Re-enter the Employee ID to retry.'}
+            </div>
+            {employee && <div role="status">
+              {employee.enrolled === true && 'Face enrolled'}
+              {employee.enrolled === false && 'Face enrollment required.'}
+              {employee.enrolled === undefined && 'Checking face enrollment...'}
+              {employee.enrolled === null && 'Face enrollment status is unavailable. Re-enter the Employee ID to retry.'}
+            </div>}
+          </div>
+          <button type="button" aria-pressed={mode === 'enroll'} disabled={locked || (mode !== 'enroll' && !enrollmentLoaded)} onClick={() => {
             setMode(mode === 'enroll' ? 'attendance' : 'enroll'); setMessage(''); setError(''); setAttendance(null);
-          }}>{mode === 'enroll' ? 'Back to attendance' : 'Enroll Face'}</button>}
+          }}>{mode === 'enroll' ? 'Back to attendance' : employee?.enrolled ? 'Replace face' : 'Enroll Face'}</button>
         </div>
-        <p>{mode === 'enroll' ? 'Capture the employee’s face, then register their passkey on the device they will use.' : 'Start the camera and enter your employee ID, then use your passkey and face to record attendance.'}</p>
+        <p>{mode === 'enroll' ? 'Capture the employee’s face, then register their passkey on the device they will use.' : 'Start the camera and enter the Employee ID, then have the employee present their passkey and face to record attendance.'}</p>
         <div className="attendanceControls attendanceBiometricActions">
-          {mode === 'enroll' && admin ? <>
-            <button type="button" className="attendancePrimary" disabled={!ready} onClick={enroll}>Save face enrollment</button>
-            <button type="button" disabled={locked || !employeeId.trim()} onClick={register}>Register employee passkey</button>
+          {mode === 'enroll' ? <>
+            <button type="button" className="attendancePrimary" disabled={!ready} onClick={() => {
+              if (!employee.enrolled || window.confirm(`Replace the face enrollment for ${employee.name}?`)) void enroll();
+            }}>{employee?.enrolled ? 'Save replacement face' : 'Save face enrollment'}</button>
           </> : <>
-            <button type="button" className="attendancePrimary" disabled={!ready} onClick={() => verify('CHECK_IN')}>Check In</button>
-            <button type="button" disabled={!ready} onClick={() => verify('CHECK_OUT')}>Check Out</button>
+            <button type="button" className="attendancePrimary" disabled={!ready || !employee?.enrolled} onClick={() => verify('CHECK_IN')}>Check In</button>
+            <button type="button" disabled={!ready || !employee?.enrolled} onClick={() => verify('CHECK_OUT')}>Check Out</button>
           </>}
+          {employee?.enrolled && <button type="button" disabled={locked} onClick={register}>Register employee passkey</button>}
         </div>
         {busy && <p role="status">Verification in progress…</p>}
         {error && <p role="alert">{error}</p>}
