@@ -1,56 +1,72 @@
-import { fork } from "node:child_process";
+﻿import { fork } from "node:child_process";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { config } from "./config.mjs";
+import { config, jobLifetime, MiB } from "./config.mjs";
+import { requireDisk, scratchBudget } from "./scratch.mjs";
 
 const remove = (path) => unlink(path).catch(() => {});
+const inProgress = { $in: ["queued", "processing"] };
+const suffixes = ["", ".ordered.xlsx", ".strings.sqlite", ".hashes.sqlite", ".summary.sqlite"];
+const clearJobFiles = (path) => Promise.all(suffixes.map((suffix) => remove(path + suffix)));
 
-export async function recoverExpiredJobs(Workbook, DataRow, uploads) {
-  const expired = { status: { $in: ["queued", "processing"] }, deadline: { $lte: new Date() } };
-  const ids = await Workbook.find(expired).distinct("_id");
-  if (ids.length) {
-    await DataRow.deleteMany({ workbook: { $in: ids } });
-    await Workbook.updateMany({ ...expired, _id: { $in: ids } }, {
-      $set: { status: "failed", error: "Processing was interrupted. Upload the workbook again to retry." },
-    });
-  }
-  // Keep files belonging to another process during a rolling restart.
+async function cleanRows(Workbook, DataRow, id) {
+  const filter = { _id: id, status: "failed", cleanupPending: true };
+  if (!await Workbook.exists(filter)) return;
+  await DataRow.deleteMany({ workbook: id });
+  await Workbook.updateOne(filter, { $unset: { cleanupPending: 1 } });
+}
+
+export async function recoverExpiredJobs(Workbook, DataRow, uploads, activeIds = []) {
+  const expired = { _id: { $nin: activeIds }, status: inProgress, deadline: { $lte: new Date() } };
+  await Workbook.updateMany(expired, {
+    $set: { status: "failed", cleanupPending: true, error: "Processing was interrupted. Upload the workbook again to retry." },
+  });
+  const abandoned = Workbook.find({ _id: { $nin: activeIds }, status: "failed", cleanupPending: true }).select("_id").lean().cursor();
+  for await (const job of abandoned) await cleanRows(Workbook, DataRow, job._id);
+
+  // Previous processes can still be draining during a rolling restart.
+  const stale = jobLifetime + config.uploadTimeout + 60000;
   for (const name of await readdir(uploads)) {
-    if (!/^[a-f0-9-]+\.xlsx(?:\.ordered\.xlsx)?$/.test(name)) continue;
+    if (!/^[a-f0-9-]+\.xlsx(?:\.ordered\.xlsx|\.(?:strings|hashes|summary)\.sqlite)?$/.test(name) &&
+        !/^query-[a-f0-9-]+\.sqlite$/.test(name)) continue;
     const path = join(uploads, name);
     const file = await stat(path).catch(() => null);
-    if (file && Date.now() - file.mtimeMs > 300000) await remove(path);
+    if (file && Date.now() - file.mtimeMs > stale) await remove(path);
   }
 }
 
-export function createJobs({ Workbook, DataRow, mongoUri, onWorkerMetrics }) {
+export function createJobs({ Workbook, DataRow, uploads, mongoUri, onWorkerMetrics }) {
   const queue = [];
-  let active = false;
+  let active;
   let reservations = 0;
 
   async function run() {
     if (active || queue.length === 0) return;
-    active = true;
     const job = queue.shift();
+    active = job;
     try {
       await runWorker(job, mongoUri, onWorkerMetrics);
-      const pending = { _id: job.id, status: { $in: ["queued", "processing"] } };
-      const failed = await Workbook.updateOne(pending, {
-        $set: { status: "failed", error: "Processing stopped or exceeded its limits. Upload again to retry." },
+      await Workbook.updateOne({ _id: job.id, status: inProgress }, {
+        $set: {
+          status: "failed", cleanupPending: true,
+          error: job.timedOut ? "Processing exceeded the time limit. Try a smaller workbook." :
+            "Processing stopped before the workbook was saved. Upload it again to retry.",
+        },
       });
-      if (failed.modifiedCount) await DataRow.deleteMany({ workbook: job.id });
+      await cleanRows(Workbook, DataRow, job.id);
     } catch (error) {
       console.error("Smart Dashboard job cleanup:", error.name);
     } finally {
-      await Promise.all([remove(job.path), remove(job.path + ".ordered.xlsx")]);
-      active = false;
+      await clearJobFiles(job.path);
+      active = undefined;
       void run();
     }
   }
 
   return {
-    reserveUpload(req, res, next) {
-      if (queue.length + Number(active) + reservations >= config.maxQueue) {
+    activeIds: () => [active, ...queue].filter(Boolean).map((job) => job.id),
+    async reserveUpload(req, res, next) {
+      if (queue.length + Number(Boolean(active)) + reservations >= config.maxQueue) {
         return res.status(429).json({ error: "The processing queue is full. Try again shortly." });
       }
       reservations++;
@@ -64,12 +80,32 @@ export function createJobs({ Workbook, DataRow, mongoUri, onWorkerMetrics }) {
       req.releaseAnalyticsUpload = release;
       res.once("finish", release);
       res.once("close", release);
-      next();
+      try {
+        await requireDisk(uploads, config.maxQueue * config.uploadMB * MiB + 2 * scratchBudget());
+        if (!res.destroyed) next();
+      } catch (error) {
+        if (!res.destroyed) next(error);
+      }
     },
     enqueue(req, id, path) {
       req.releaseAnalyticsUpload?.();
       queue.push({ id, path });
       void run();
+    },
+    async cancel(id) {
+      const changed = await Workbook.updateOne({ _id: id, status: inProgress }, {
+        $set: { status: "failed", cleanupPending: true, error: "Processing cancelled. Upload the workbook again to retry." },
+      });
+      if (!changed.modifiedCount) return false;
+      const index = queue.findIndex((job) => job.id === id);
+      if (index >= 0) {
+        const [job] = queue.splice(index, 1);
+        try { await cleanRows(Workbook, DataRow, id); } finally { await clearJobFiles(job.path); }
+      } else if (active?.id === id) {
+        active.cancelled = true;
+        active.child?.kill("SIGKILL");
+      }
+      return true;
     },
   };
 }
@@ -79,21 +115,31 @@ function runWorker(job, mongoUri, onWorkerMetrics) {
     let child;
     try {
       child = fork(new URL("./worker.mjs", import.meta.url), [], {
-        execArgv: ["--max-old-space-size=128"],
+        execArgv: ["--max-old-space-size=96", "--max-semi-space-size=4"],
         stdio: ["ignore", "inherit", "inherit", "ipc"],
+        env: { ...process.env, UV_THREADPOOL_SIZE: "2", SMART_DASHBOARD_WORKER_METRICS: onWorkerMetrics ? "true" : "false" },
       });
-    } catch {
+    } catch (error) {
+      console.error("Smart Dashboard worker launch:", error.name, error.code);
       resolve();
       return;
     }
-    const timer = setTimeout(() => child.kill("SIGKILL"), config.timeout);
-    child.once("close", () => {
+    job.child = child;
+    const timer = setTimeout(() => {
+      job.timedOut = true;
+      child.kill("SIGKILL");
+    }, config.timeout);
+    child.once("close", (code, signal) => {
       clearTimeout(timer);
+      if (code !== 0 && !job.timedOut && !job.cancelled) console.error("Smart Dashboard worker stopped:", code ?? signal);
       resolve();
     });
     if (onWorkerMetrics) child.on("message", onWorkerMetrics);
-    child.on("error", () => child.kill());
-    child.send({ ...job, mongoUri }, (error) => {
+    child.on("error", (error) => {
+      console.error("Smart Dashboard worker process:", error.name, error.code);
+      child.kill();
+    });
+    child.send({ id: job.id, path: job.path, mongoUri }, (error) => {
       if (error) child.kill();
     });
   });

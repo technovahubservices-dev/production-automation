@@ -1,53 +1,11 @@
-import ExcelJS from "exceljs";
-import Decimal from "decimal.js";
+﻿import Decimal from "decimal.js";
 import { createHash } from "node:crypto";
-import yauzl from "yauzl";
-import { config } from "./config.mjs";
-import { orderArchive } from "./archive.mjs";
-import { unlink } from "node:fs/promises";
+import excelUtils from "exceljs/lib/utils/utils.js";
+import { config, MiB } from "./config.mjs";
+import { readWorksheets } from "./archive.mjs";
+import { meaningfulColumns } from "../../../shared/smart-dashboard-semantics.mjs";
 Decimal.set({ precision: 700 });
 
-export async function validateArchive(path) {
-  await new Promise((resolve, reject) =>
-    yauzl.open(path, { lazyEntries: true }, (err, zip) => {
-      if (err) return reject(Error("Invalid XLSX ZIP container."));
-      let total = 0,
-        count = 0,
-        workbook = false,
-        settled = false;
-      const fail = (message) => {
-        if (!settled) {
-          settled = true;
-          zip.close();
-          reject(Error(message));
-        }
-      };
-      zip.on("error", () => fail("Invalid XLSX archive."));
-      zip.on("entry", (entry) => {
-        count++;
-        total += entry.uncompressedSize;
-        workbook ||= entry.fileName === "xl/workbook.xml";
-        if (total > config.expandedMB * 1024 * 1024 || count > 10000)
-          return fail("Workbook exceeds expanded archive limits.");
-        if (
-          /vbaProject|externalLinks|embeddings/i.test(entry.fileName) ||
-          entry.generalPurposeBitFlag & 1
-        )
-          return fail(
-            "Encrypted files, macros, embedded objects and external links are unsupported.",
-          );
-        zip.readEntry();
-      });
-      zip.on("end", () => {
-        if (!settled) {
-          settled = true;
-          workbook ? resolve() : reject(Error("Not an XLSX workbook."));
-        }
-      });
-      zip.readEntry();
-    }),
-  );
-}
 export function cellValue(value) {
   if (value == null) return null;
   if (value instanceof Date)
@@ -61,6 +19,20 @@ export function cellValue(value) {
   }
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   return typeof value === "string" ? value.trim() || null : value;
+}
+function spreadsheetValue(cell, date1904) {
+  if (!cell) return null;
+  let value = cell.value;
+  if (typeof value?.result === "number" && excelUtils.isDateFmt(cell.numFmt)) {
+    value = excelUtils.excelToDate(value.result, date1904);
+  }
+  if (value instanceof Date && !date1904) {
+    // ExcelJS uses the modern 1900 offset for all dates, including serial 60.
+    const serial = (+value - Date.UTC(1899, 11, 30)) / 86400000;
+    if (Math.floor(serial) === 60) return serial;
+    if (serial >= 1 && serial < 60) value = new Date(+value + 86400000);
+  }
+  return cellValue(value);
 }
 export function valueType(v) {
   return v == null
@@ -78,11 +50,13 @@ export function valueType(v) {
 export function makeColumn(header, index) {
   return {
     key: `c${index}`,
+    placeholder: header == null,
     label: String(header ?? `Column ${index + 1}`).slice(0, 160),
     types: {},
     missing: 0,
     numericCount: 0,
-    sum: "0",
+    sum: new Decimal(0),
+    integerSubtotal: 0,
     min: null,
     max: null,
   };
@@ -93,7 +67,9 @@ export function accumulate(column, value) {
   if (type === "missing") column.missing++;
   if (type === "number") {
     column.numericCount++;
-    column.sum = new Decimal(column.sum).plus(String(value)).toString();
+    if (Number.isSafeInteger(value) && Number.isSafeInteger(column.integerSubtotal + value)) {
+      column.integerSubtotal += value;
+    } else column.sum = column.sum.plus(value);
     column.min = column.min == null ? value : Math.min(column.min, value);
     column.max = column.max == null ? value : Math.max(column.max, value);
   }
@@ -105,12 +81,15 @@ export function accumulate(column, value) {
   }
 }
 export function finishColumn(column) {
-  const types = Object.keys(column.types).filter((t) => t !== "missing");
+  const { integerSubtotal, sum, ...profile } = column;
+  const total = sum.plus(integerSubtotal);
+  const types = Object.keys(profile.types).filter((t) => t !== "missing");
   return {
-    ...column,
+    ...profile,
+    sum: total.toString(),
     type: types.length === 1 ? types[0] : types.length ? "mixed" : "empty",
     average: column.numericCount
-      ? new Decimal(column.sum)
+      ? total
           .div(column.numericCount)
           .toSignificantDigits(40)
           .toString()
@@ -146,92 +125,106 @@ export function potentialRelationships(sheets) {
 }
 export async function analyze(
   path,
-  { writeBatch = async () => {}, onProgress = async () => {} } = {},
+  { writeBatch = async () => {}, onProgress = async () => {}, scratchPath } = {},
 ) {
-  await validateArchive(path);
-  const ordered = await orderArchive(path);
-  try {
-    const reader = new ExcelJS.stream.xlsx.WorkbookReader(ordered, {
-      worksheets: "emit",
-      sharedStrings: "cache",
-      styles: "cache",
-      hyperlinks: "ignore",
-    });
-    const sheets = [];
-    let total = 0;
-    let cells = 0;
-    for await (const worksheet of reader) {
-      if (sheets.length >= config.maxSheets)
-        throw Error("Worksheet limit exceeded.");
-      const sheet = {
-        id: sheets.length,
-        name: worksheet.name,
-        rowCount: 0,
-        columnCount: 0,
-        columns: [],
-        missingCells: 0,
-        duplicateRows: 0,
-      };
-      let header = false,
-        batch = [];
-      for await (const row of worksheet) {
-        cells += Math.max(row.cellCount, sheet.columns.length);
-        if (cells > config.maxCells) throw Error("Workbook exceeds its cell limit.");
-        if (row.cellCount > config.maxColumns)
-          throw Error("Column limit exceeded.");
-        const values = Array.from({ length: row.cellCount }, (_, i) =>
-          cellValue(row.getCell(i + 1).value),
-        );
-        if (!values.some((v) => v !== null)) continue;
-        if (!header) {
-          sheet.columns = values.map(makeColumn);
-          sheet.headerRow = row.number;
-          header = true;
-          continue;
-        }
-        if (++total > config.maxRows)
-          throw Error("Workbook row limit exceeded.");
-        while (sheet.columns.length < values.length) {
-          const c = makeColumn(null, sheet.columns.length);
-          c.missing = sheet.rowCount;
-          c.types.missing = sheet.rowCount;
-          sheet.columns.push(c);
-        }
-        const record = {};
-        sheet.columns.forEach((c, i) => {
-          record[c.key] = values[i] ?? null;
-          accumulate(c, record[c.key]);
-        });
-        sheet.rowCount++;
-        const canonical = Object.values(record);
-        while (canonical.length && canonical.at(-1) === null) canonical.pop();
-        batch.push({
-          sheet: sheet.id,
-          rowNumber: row.number,
-          values: record,
-          hash: createHash("sha256")
-            .update(JSON.stringify(canonical))
-            .digest("hex"),
-        });
-        if (batch.length >= 500) {
-          await writeBatch(batch);
-          batch = [];
-          await onProgress(total, sheets.length);
-        }
-      }
-      if (batch.length) await writeBatch(batch);
-      sheet.columns = sheet.columns.map(finishColumn);
-      sheet.columnCount = sheet.columns.length;
-      sheet.missingCells = sheet.columns.reduce((n, c) => n + c.missing, 0);
-      sheets.push(sheet);
-      await onProgress(total, sheets.length);
-    }
-    return {
-      sheets,
-      relationships: potentialRelationships(sheets),
-      totalRows: total,
+  const sheets = [];
+  let total = 0;
+  let cells = 0;
+  let writtenRows = 0;
+  let storedBytes = 0;
+  const onArchive = (info) => onProgress({ ...info, rows: total, cells, storedBytes });
+  for await (const { worksheet, date1904, stats, sheetCount } of readWorksheets(path, { scratchPath, onArchive })) {
+    const sheet = {
+      id: sheets.length,
+      name: worksheet.name,
+      date1904,
+      rowCount: 0,
+      columnCount: 0,
+      columns: [],
+      missingCells: 0,
+      duplicateRows: 0,
     };
-  } finally {
-    await unlink(ordered).catch(() => {});
+    let header = false;
+    let batch = [];
+    let batchBytes = 0;
+    const progress = () => onProgress({
+      ...stats, phase: "reading", rows: writtenRows, cells, storedBytes,
+      sheetCount, sheetName: worksheet.name, sheetsFinished: sheets.length,
+    });
+    const flush = async () => {
+      if (batch.length) await writeBatch(batch);
+      writtenRows += batch.length;
+      batch = [];
+      batchBytes = 0;
+      await progress();
+    };
+    await progress();
+    for await (const row of worksheet) {
+      cells += Math.max(row.cellCount, sheet.columns.length);
+      if (cells > config.maxCells) throw Error("Workbook exceeds its cell limit of " + config.maxCells.toLocaleString("en-IN") + ".");
+      if (row.cellCount > config.maxColumns)
+        throw Error("Column limit exceeded.");
+      const values = Array.from({ length: row.cellCount }, (_, i) =>
+        spreadsheetValue(row._cells[i], sheet.date1904),
+      );
+      if (values.some((v) => typeof v === "string" && v.length > 32767)) {
+        throw Error("A cell exceeds Excel's 32,767-character limit.");
+      }
+      if (!values.some((v) => v !== null)) continue;
+      if (!header) {
+        sheet.columns = values.map(makeColumn);
+        sheet.headerRow = row.number;
+        header = true;
+        continue;
+      }
+      if (++total > config.maxRows)
+        throw Error("Workbook row limit exceeded (" + config.maxRows.toLocaleString("en-IN") + ").");
+      while (sheet.columns.length < values.length) {
+        const c = makeColumn(null, sheet.columns.length);
+        c.missing = sheet.rowCount;
+        c.types.missing = sheet.rowCount;
+        sheet.columns.push(c);
+      }
+      const record = {};
+      sheet.columns.forEach((c, i) => {
+        const value = values[i] ?? null;
+        if (value !== null) record[c.key] = value;
+        accumulate(c, value);
+      });
+      sheet.rowCount++;
+      const canonical = sheet.columns.map((column) => record[column.key] ?? null);
+      while (canonical.length && canonical.at(-1) === null) canonical.pop();
+      const json = JSON.stringify(canonical);
+      const bytes = Buffer.byteLength(json) + 256 + 12 * Object.keys(record).length;
+      if (bytes > MiB) throw Error("An Excel row exceeds the 1 MiB record limit.");
+      storedBytes += bytes;
+      if (storedBytes > config.storedMB * MiB) {
+        throw Error("Workbook records exceed the " + config.storedMB + " MiB data budget after expanding shared values.");
+      }
+      if (batchBytes + bytes > 2 * MiB) await flush();
+      batchBytes += bytes;
+      batch.push({
+        sheet: sheet.id,
+        rowNumber: row.number,
+        values: record,
+        hash: createHash("sha256")
+          .update(json)
+          .digest("hex"),
+      });
+      if (batch.length >= config.batchSize) await flush();
+    }
+    await flush();
+    sheet.columns = sheet.columns.map(finishColumn);
+    sheet.columnCount = sheet.columns.length;
+    sheet.missingCells = meaningfulColumns(sheet.columns).reduce((n, c) => n + c.missing, 0);
+    sheets.push(sheet);
+    await progress();
   }
+  return {
+    sheets,
+    relationships: potentialRelationships(sheets),
+    totalRows: total,
+    totalCells: cells,
+    storedBytes,
+  };
 }

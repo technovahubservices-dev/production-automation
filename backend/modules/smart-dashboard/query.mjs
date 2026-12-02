@@ -1,4 +1,6 @@
-export function buildQuery(workbook, sheet, query = {}) {
+﻿import { parseBusinessDate } from "../../../shared/smart-dashboard-semantics.mjs";
+
+export function buildQuery(workbook, sheet, query = {}, dateKeys = new Set()) {
   const match = { workbook: workbook._id, sheet: sheet.id };
   const column = (key) => {
     const c = sheet.columns.find((c) => c.key === key);
@@ -6,29 +8,39 @@ export function buildQuery(workbook, sheet, query = {}) {
     return c;
   };
   const clauses = [];
-  if (query.search) {
+  const dateFilters = [];
+  if (query.search && sheet.columns.length) {
     const search = String(query.search);
     if (search.length > 160)
       throw Object.assign(Error("Search is too long."), { status: 400 });
     const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    clauses.push({
-      $or: sheet.columns.map((c) => ({
-        $expr: {
-          $regexMatch: {
-            input: {
-              $convert: {
-                input: `$values.${c.key}`,
-                to: "string",
-                onError: "",
-                onNull: "",
-              },
+    const lower = search.toLowerCase();
+    const matchesNumber = /^[0-9e.+-]+$/i.test(search);
+    const matchesTrue = "true".includes(lower);
+    const matchesFalse = "false".includes(lower);
+    const conditions = [];
+    for (const c of sheet.columns) {
+      const key = "values." + c.key;
+      if (["text", "date", "mixed"].includes(c.type)) {
+        conditions.push({ [key]: { $regex: escaped, $options: "i" } });
+      }
+      if (["boolean", "mixed"].includes(c.type)) {
+        if (matchesTrue) conditions.push({ [key]: true });
+        if (matchesFalse) conditions.push({ [key]: false });
+      }
+      if (!c.type || (["number", "mixed"].includes(c.type) && matchesNumber)) {
+        conditions.push({
+          $expr: {
+            $regexMatch: {
+              input: { $convert: { input: "$" + key, to: "string", onError: "", onNull: "" } },
+              regex: escaped,
+              options: "i",
             },
-            regex: escaped,
-            options: "i",
           },
-        },
-      })),
-    });
+        });
+      }
+    }
+    clauses.push(conditions.length ? { $or: conditions } : { _id: { $exists: false } });
   }
   let filters = query.filterColumn ? [query] : [];
   if (query.filters !== undefined) {
@@ -64,7 +76,12 @@ export function buildQuery(workbook, sheet, query = {}) {
     const op = filter.op || "eq";
     const value = String(filter.value ?? "");
     if (op === "missing") clauses.push({ [key]: null });
-    else if (c.type === "number") {
+    else if (dateKeys.has(c.key)) {
+      const date = parseBusinessDate(value);
+      if (!date || !["eq", "gte", "lte"].includes(op))
+        throw Object.assign(Error("Enter a valid date, for example YYYY-MM-DD."), { status: 400 });
+      dateFilters.push({ key: c.key, op, date });
+    } else if (c.type === "number") {
       const number = Number(value);
       if (!value.trim() || !Number.isFinite(number))
         throw Object.assign(Error("Filter requires a finite number."), {
@@ -105,5 +122,5 @@ export function buildQuery(workbook, sheet, query = {}) {
       rowNumber: 1,
     };
   }
-  return { match, sort };
+  return { match, sort, dateFilters, dateSort: dateKeys.has(query.sort) ? query.sort : undefined };
 }

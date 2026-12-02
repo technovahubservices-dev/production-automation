@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+﻿import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
   ArrowUpRight,
   BarChart3,
   ChevronLeft,
@@ -15,37 +14,31 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import {
-  DataExplorer,
-  WorkbookKpis,
-  WorkbookStatus,
-  WorksheetCharts,
-  WorksheetDetails,
-  WorksheetFilters,
-  dateTime,
-  number,
-  worksheetColumns,
-} from "./Dashboard.jsx";
+import { DataExplorer, dateTime, number } from "./Dashboard.jsx";
+import { BusinessOverview, DataQuality } from "./BusinessOverview.jsx";
 import { API_URL } from "../../config/api";
 import "./styles.css";
 
 const navigation = [
-  { id: "dashboard", label: "Dashboard Overview", icon: LayoutDashboard },
+  { id: "dashboard", label: "Overview", icon: LayoutDashboard },
   { id: "upload", label: "Upload Excel", icon: UploadCloud },
   { id: "history", label: "Uploaded Workbooks", icon: History },
-  { id: "analytics", label: "Analytics", icon: BarChart3 },
+  { id: "analytics", label: "Records", icon: BarChart3 },
   { id: "reports", label: "Reports", icon: FileText },
 ];
 const descriptions = {
-  dashboard: "Workbook performance, record trends, and data quality.",
+  dashboard: "",
   upload: "Upload an Excel workbook to analyze all of its worksheets.",
   history: "Find and reopen previously analyzed Excel workbooks.",
-  analytics: "Explore your worksheet with charts, search, and column filters.",
+  analytics: "Search, sort, and filter the selected worksheet.",
   reports: "Export filtered worksheet records or a full-workbook summary.",
 };
 
 const apiUrl = (path) => API_URL + "/api/smart-dashboard" + path;
+const sizeLabel = (bytes) => bytes < 1024 * 1024 ? number(bytes / 1024) + " KiB" : number(bytes / (1024 * 1024)) + " MiB";
 const unavailableMessage = "Cannot reach Smart Dashboard. Try again shortly.";
+
+const firstSheetId = (workbook) => workbook.sheets?.find((sheet) => sheet.rowCount > 0)?.id ?? workbook.sheets?.[0]?.id ?? 0;
 
 function apiError(status, body, fallback) {
   if (status === 401) return "Your session expired. Sign in again to continue.";
@@ -54,14 +47,16 @@ function apiError(status, body, fallback) {
 
 export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
   const [history, setHistory] = useState(null);
+  const [recentWorkbooks, setRecentWorkbooks] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [workbook, setWorkbook] = useState(null);
   const [view, setView] = useState("dashboard");
   const [sheetId, setSheetId] = useState(0);
   const [rowResult, setRowResult] = useState(null);
-  const [charts, setCharts] = useState({});
-  const [chartFailed, setChartFailed] = useState(false);
-  const [chartColumn, setChartColumn] = useState("");
+  const [business, setBusiness] = useState(null);
+  const [businessError, setBusinessError] = useState(null);
+  const [summaryAttempt, setSummaryAttempt] = useState(0);
+  const [drill, setDrill] = useState(null);
   const [search, setSearch] = useState("");
   const [querySearch, setQuerySearch] = useState("");
   const [filters, setFilters] = useState([]);
@@ -70,25 +65,17 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
   const [page, setPage] = useState(1);
   const [error, setError] = useState("");
   const [uploadProgress, setUploadProgress] = useState(null);
+  const [uploadLimits, setUploadLimits] = useState(null);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
   const [exporting, setExporting] = useState(null);
   const [dragging, setDragging] = useState(false);
-  const [loading, setLoading] = useState(false);
   const input = useRef();
   const workbookSelection = useRef(0);
-  const filtersHeading = useRef(null);
+  const recordsHeading = useRef(null);
   const uploadRequest = useRef(null);
   useEffect(() => () => uploadRequest.current?.abort(), []);
   const sheet = workbook?.sheets?.find((s) => s.id === sheetId);
-  const { date, numeric, category } = worksheetColumns(sheet);
-  const focusColumn = sheet?.columns.some(
-    (column) => column.key === chartColumn,
-  )
-    ? chartColumn
-    : date?.key ||
-      numeric?.key ||
-      category?.key ||
-      sheet?.columns[0]?.key ||
-      "";
   const request = useCallback(async (path, options = {}) => {
     const token = localStorage.getItem("token");
     if (!token) {
@@ -113,12 +100,18 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
     }
     return response;
   }, [onSessionExpired, onAccessDenied]);
+  const loadLimits = useCallback(async (signal) => {
+    const response = await request("/limits", { signal });
+    const limits = await response.json();
+    if (!signal?.aborted) setUploadLimits(limits);
+  }, [request]);
   const loadHistory = useCallback(
     async (p = 1) => {
       setHistoryLoading(true);
       try {
         const result = await (await request(`/workbooks?page=${p}`)).json();
         setHistory(result);
+        if (p === 1) setRecentWorkbooks(result.items);
         return result; 
       } finally {
         setHistoryLoading(false);
@@ -126,6 +119,11 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
     },
     [request],
   );
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadLimits(controller.signal).catch(() => {});
+    return () => controller.abort();
+  }, [loadLimits]);
   const selectWorksheet = useCallback((id) => {
     setSheetId(id);
     setSearch("");
@@ -135,9 +133,9 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
     setDirection("asc");
     setPage(1);
     setRowResult(null);
-    setCharts({});
-    setChartFailed(false);
-    setChartColumn("");
+    setDrill(null);
+    setBusiness(null);
+    setBusinessError(null);
   }, []);
   const openWorkbook = async (id, destination = "dashboard") => {
     const selection = ++workbookSelection.current;
@@ -146,7 +144,7 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
       const w = await (await request(`/workbooks/${id}`)).json();
       if (selection !== workbookSelection.current) return;
       setWorkbook(w);
-      selectWorksheet(w.sheets?.[0]?.id ?? 0);
+      selectWorksheet(firstSheetId(w));
       setView(destination);
       window.scrollTo(0, 0);
     } catch (e) {
@@ -157,14 +155,15 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
     let active = true;
     loadHistory()
       .then(async (library) => {
-        const latest = library.items.find((item) => item.status === "ready");
+        const latest = library.items.find((item) => ["queued", "processing"].includes(item.status)) ||
+          library.items.find((item) => item.status === "ready");
         if (!latest || !active || workbookSelection.current) return;
         const selected = await (
           await request(`/workbooks/${latest._id}`)
         ).json();
         if (!active || workbookSelection.current) return;
         setWorkbook(selected);
-        selectWorksheet(selected.sheets?.[0]?.id ?? 0);
+        selectWorksheet(firstSheetId(selected));
       })
       .catch((error) => {
         if (active) setError(error.message);
@@ -176,32 +175,33 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
   useEffect(() => {
     if (!workbook || !["queued", "processing"].includes(workbook.status))
       return;
-    let stopped = false;
-    const timer = setInterval(async () => {
+    const controller = new AbortController();
+    let timer;
+    const poll = async () => {
       try {
-        const w = await (await request(`/workbooks/${workbook._id}`)).json();
-        if (!stopped) {
+        const w = await (await request(`/workbooks/${workbook._id}`, { signal: controller.signal })).json();
+        if (!controller.signal.aborted) {
           setWorkbook(w);
-          if (w.status === "ready") selectWorksheet(w.sheets?.[0]?.id ?? 0);
+          if (w.status === "ready") selectWorksheet(firstSheetId(w));
           if (["ready", "failed"].includes(w.status))
             loadHistory().catch(() => {});
         }
       } catch (e) {
-        if (!stopped) setError(e.message);
+        if (!controller.signal.aborted) setError(e.message);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(poll, 1800);
       }
-    }, 1500);
+    };
+    timer = setTimeout(poll, 1000);
     return () => {
-      stopped = true;
-      clearInterval(timer);
+      controller.abort();
+      clearTimeout(timer);
     };
   }, [workbook?._id, workbook?.status, request, loadHistory, selectWorksheet]);
   useEffect(() => {
-    const timer = setTimeout(() => setQuerySearch(search), 300);
+    const timer = setTimeout(() => { setQuerySearch(search); setPage(1); }, 300);
     return () => clearTimeout(timer);
   }, [search]);
-  useEffect(() => {
-    setPage(1);
-  }, [querySearch, filters, sort, direction]);
   const filterParams = useCallback(
     () =>
       new URLSearchParams({
@@ -210,35 +210,32 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
       }),
     [querySearch, filters],
   );
-  const activeSort = sort || (view === "dashboard" ? date?.key : "");
-  const activeDirection = sort
-    ? direction
-    : view === "dashboard"
-      ? "desc"
-      : "asc";
   const params = useCallback(
     (column = sort, order = direction) => {
       const query = filterParams();
+      if (drill?.selection) query.set("drill", JSON.stringify(drill.selection));
       if (column) {
         query.set("sort", column);
         query.set("direction", order);
       }
       return query;
     },
-    [filterParams, sort, direction],
+    [filterParams, drill, sort, direction],
   );
   const showWorksheet = view === "dashboard" || view === "analytics";
-  const recordsPage = view === "dashboard" ? 1 : page;
-  const queryScope = `${workbook?._id}:${sheetId}:${filterParams()}`;
-  const rowScope = `${queryScope}:${recordsPage}:${activeSort || ""}:${activeDirection}`;
+  const recordsPage = page;
+  const sheetScope = `${workbook?._id}:${sheetId}`;
+  const queryScope = `${sheetScope}:${filterParams()}`;
+  const rowScope = `${queryScope}:${recordsPage}:${params()}`;
+  const summary = business?.scope === queryScope ? business.data : null;
+  const worksheetInfo = business?.sheetScope === sheetScope ? business.data : null;
   const hasCurrentRows = rowResult?.scope === rowScope;
   const rows = hasCurrentRows ? rowResult.rows : { rows: [], total: 0 };
+  const pageError = error || (hasCurrentRows && rowResult.error);
   useEffect(() => {
     if (!showWorksheet || workbook?.status !== "ready" || !sheet) return;
     const abort = new AbortController();
-    setLoading(true);
-    setError("");
-    const p = params(activeSort, activeDirection);
+    const p = params();
     p.set("page", recordsPage);
     p.set("pageSize", "25");
     request(`/workbooks/${workbook._id}/sheets/${sheetId}/rows?${p}`, {
@@ -247,13 +244,12 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
       .then((r) => r.json())
       .then((result) => {
         if (!abort.signal.aborted)
-          setRowResult({ scope: rowScope, queryScope, rows: result });
+          setRowResult({ scope: rowScope, rows: result });
       })
       .catch((e) => {
-        if (!abort.signal.aborted) setError(e.message);
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setLoading(false);
+        if (!abort.signal.aborted) {
+          setRowResult({ scope: rowScope, rows: { rows: [], total: 0 }, error: e.message });
+        }
       });
     return () => abort.abort();
   }, [
@@ -265,70 +261,51 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
     request,
     showWorksheet,
     rowScope,
-    queryScope,
-    activeSort,
-    activeDirection,
+    sheet,
   ]);
   useEffect(() => {
-    if (
-      !showWorksheet ||
-      workbook?.status !== "ready" ||
-      !sheet ||
-      !focusColumn
-    )
-      return;
+    if (!showWorksheet || workbook?.status !== "ready" || !sheet) return;
     const abort = new AbortController();
-    const keys = [...new Set([focusColumn, category?.key].filter(Boolean))];
-    setCharts({});
-    setChartFailed(false);
-    for (const key of keys) {
-      const query = filterParams();
-      query.set("column", key);
-      request(`/workbooks/${workbook._id}/sheets/${sheetId}/chart?${query}`, {
-        signal: abort.signal,
+    request(`/workbooks/${workbook._id}/sheets/${sheetId}/business?${filterParams()}`, { signal: abort.signal })
+      .then((response) => response.json())
+      .then((data) => {
+        if (!abort.signal.aborted) {
+          setBusiness({ scope: queryScope, sheetScope, data });
+          setBusinessError(null);
+        }
       })
-        .then((response) => response.json())
-        .then((result) => {
-          if (!abort.signal.aborted)
-            setCharts((current) => ({ ...current, [key]: result }));
-        })
-        .catch(() => {
-          if (!abort.signal.aborted) setChartFailed(true);
-        });
-    }
+      .catch((error) => {
+        if (!abort.signal.aborted) setBusinessError({ scope: queryScope, message: error.message });
+      });
     return () => abort.abort();
-  }, [
-    workbook?._id,
-    workbook?.status,
-    sheetId,
-    focusColumn,
-    category?.key,
-    filterParams,
-    request,
-    showWorksheet,
-  ]);
+  }, [workbook?._id, workbook?.status, sheetId, sheet, filterParams, request, showWorksheet, queryScope, sheetScope, summaryAttempt]);
   function upload(file) {
     if (!file || uploadRequest.current) return;
     setError("");
+    setSelectedFile(file);
     if (!/\.xlsx$/i.test(file.name)) {
       setError(
         "Choose an .xlsx workbook. Convert legacy .xls files in Excel first.",
       );
       return;
     }
-    if (file.size > 4 * 1024 * 1024) {
-      setError("Choose a workbook up to 4 MiB.");
+    if (!uploadLimits) {
+      setError("Upload limits are unavailable. Reload them before uploading.");
       return;
     }
-    setUploadProgress(0);
+    if (file.size > uploadLimits.maxUploadBytes) {
+      setError("Choose a workbook up to " + sizeLabel(uploadLimits.maxUploadBytes) + ".");
+      return;
+    }
     const token = localStorage.getItem("token");
     if (!token) { onSessionExpired(); return; }
+    setUploadProgress(0);
     const data = new FormData();
     data.append("file", file);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", apiUrl("/workbooks"));
     xhr.responseType = "json";
-    xhr.timeout = 65000;
+    xhr.timeout = uploadLimits.uploadTimeoutMs + 5000;
     uploadRequest.current = xhr;
     xhr.onloadend = () => { uploadRequest.current = null; };
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
@@ -350,11 +327,29 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
       setView("dashboard");
       loadHistory().catch(() => {});
     };
-    xhr.onerror = xhr.ontimeout = () => {
+    xhr.onerror = () => {
       setUploadProgress(null);
       setError(unavailableMessage);
     };
+    xhr.ontimeout = () => {
+      setUploadProgress(null);
+      setError("The upload took too long. Check your connection or try a smaller workbook.");
+    };
+    xhr.onabort = () => setUploadProgress(null);
     xhr.send(data);
+  }
+  async function cancelProcessing() {
+    const id = workbook._id;
+    setCancelling(true);
+    try {
+      const result = await (await request(`/workbooks/${id}/cancel`, { method: "POST" })).json();
+      setWorkbook((current) => current?._id === id && current.status !== "ready" ? { ...current, ...result } : current);
+      await loadHistory();
+    } catch (error) {
+      setError(error.message);
+    } finally {
+      setCancelling(false);
+    }
   }
   async function download(type) {
     setExporting(type);
@@ -364,6 +359,14 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
         type === "pdf"
           ? `/workbooks/${workbook._id}/export.pdf`
           : `/workbooks/${workbook._id}/sheets/${sheetId}/export.xlsx?${params()}`;
+      const largeExcel = type === "xlsx" && workbook.storedBytes > 32 * 1024 * 1024;
+      if (largeExcel && typeof window.showSaveFilePicker === "function") {
+        const handle = await window.showSaveFilePicker({ suggestedName: "worksheet-report.xlsx" });
+        const response = await request(path);
+        const file = await handle.createWritable();
+        await response.body.pipeTo(file);
+        return;
+      }
       const blob = await (await request(path)).blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -373,13 +376,15 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
-      setError(e.message);
+      if (e.name !== "AbortError") setError(e.message);
     } finally {
       setExporting(null);
     }
   }
   const ready = workbook?.status === "ready";
-  const title = navigation.find((item) => item.id === view).label;
+  const title = view === "dashboard" ? "Smart Dashboard" : navigation.find((item) => item.id === view).label;
+  const workbookOptions = workbook && !recentWorkbooks.some((item) => item._id === workbook._id)
+    ? [workbook, ...recentWorkbooks] : recentWorkbooks;
   const workbookView = ["dashboard", "analytics", "reports"].includes(view);
   const showLibrary = view === "history" || (workbookView && !workbook);
   const emptyLibrary = showLibrary && history?.total === 0;
@@ -390,9 +395,10 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
     if (destination === "history")
       loadHistory().catch((e) => setError(e.message));
   };
-  const exploreRecords = () => {
-    changeView("analytics");
-    requestAnimationFrame(() => filtersHeading.current?.focus());
+  const drillToRecords = (selection, label) => {
+    setDrill(selection ? { selection, label } : null);
+    setPage(1);
+    recordsHeading.current?.focus();
   };
   return (
     <main className="smartDashboard">
@@ -405,10 +411,13 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
         ))}
       </nav>
       <div className="content">
-          {error && (
+          {pageError && (
             <div className="error" role="alert">
-              {error}
-              <button aria-label="Dismiss error" onClick={() => setError("")}>
+              {pageError}
+              <button aria-label="Dismiss error" onClick={() => {
+                setError("");
+                setRowResult((current) => current?.error ? { ...current, error: "" } : current);
+              }}>
                 <X size={16} />
               </button>
             </div>
@@ -416,7 +425,7 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
           <div className="page-heading">
             <div>
               <h1>{title}</h1>
-              <p>{descriptions[view]}</p>
+              {descriptions[view] && <p>{descriptions[view]}</p>}
             </div>
             {view !== "upload" && !emptyLibrary && (
               <button className="primary" onClick={() => changeView("upload")}>
@@ -446,14 +455,14 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
                 <h2>Drop your workbook here</h2>
                 <p>or browse your files to get started</p>
                 <button
-                  disabled={uploadProgress !== null}
+                  disabled={uploadProgress !== null || !uploadLimits}
                   className="primary"
                   onClick={() => input.current.click()}
                 >
                   <FileSpreadsheet size={17} />
                   {uploadProgress === null
                     ? "Choose Excel file"
-                    : `Uploading ${uploadProgress}%`}
+                    : uploadProgress === 100 ? "Saving upload…" : `Uploading ${uploadProgress}%`}
                 </button>
                 <input
                   ref={input}
@@ -465,13 +474,18 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
                     e.target.value = "";
                   }}
                 />
-                <small>Up to 4 MiB ? .xlsx</small>
+                {uploadLimits ? <small>Up to {sizeLabel(uploadLimits.maxUploadBytes)} · .xlsx</small> :
+                  <button type="button" className="text-button" onClick={() => loadLimits().catch((error) => setError(error.message))}>Load upload limits</button>}
+                {selectedFile && <p className="upload-selected" title={selectedFile.name}><b>{selectedFile.name}</b> · {sizeLabel(selectedFile.size)}</p>}
+                {selectedFile && pageError && uploadProgress === null && uploadLimits &&
+                  selectedFile.size <= uploadLimits.maxUploadBytes && /\.xlsx$/i.test(selectedFile.name) && (
+                  <button type="button" className="secondary" onClick={() => upload(selectedFile)}>Retry selected workbook</button>
+                )}
                 {uploadProgress !== null && (
-                  <progress
-                    aria-label="Upload progress"
-                    value={uploadProgress}
-                    max="100"
-                  />
+                  <>
+                    <progress aria-label="Upload progress" value={uploadProgress} max="100" />
+                    <button type="button" className="secondary" onClick={() => uploadRequest.current?.abort()}>Cancel upload</button>
+                  </>
                 )}
               </section>
               <aside className="panel upload-guide">
@@ -596,22 +610,15 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
           {workbookView && workbook && (
             <>
               <section className="workbook-banner" aria-label="Active workbook">
-                <div className="file-icon">
-                  <FileSpreadsheet size={25} />
-                </div>
-                <div className="workbook-file">
-                  <div className="workbook-name">
-                    <h2 title={workbook.name}>{workbook.name}</h2>
-                    <span className={`badge ${workbook.status}`}>
-                      {workbook.status}
-                    </span>
-                  </div>
-                  <p>
-                    {number(workbook.size / 1024)} KB ·{" "}
-                    {dateTime(workbook.createdAt)}
-                  </p>
-                </div>
                 <div className="workbook-controls">
+                  <div className="worksheet-picker workbook-picker">
+                    <label htmlFor="workbook">Workbook</label>
+                    <select id="workbook" title={workbook.name} value={workbook._id} onChange={(event) =>
+                      event.target.value === "history" ? changeView("history") : openWorkbook(event.target.value, view)}>
+                      {workbookOptions.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}
+                      <option value="history">Browse workbook history…</option>
+                    </select>
+                  </div>
                   {ready && (
                     <div className="worksheet-picker">
                       <label htmlFor="sheet">Worksheet</label>
@@ -635,12 +642,7 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
                       </select>
                     </div>
                   )}
-                  <button
-                    className="secondary"
-                    onClick={() => changeView("history")}
-                  >
-                    Workbooks <ArrowRight size={16} />
-                  </button>
+                  <span className={`badge ${workbook.status}`}>{workbook.status}</span>
                 </div>
               </section>
               {!ready && (
@@ -664,35 +666,31 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
                           ? "Your workbook is queued"
                           : "Analyzing your workbook"}
                       </h2>
-                      <p>
-                        {number(workbook.processedRows || 0)} records processed.
-                        Analysis and quality checks can take a moment.
+                      <p role="status">
+                        {workbook.status === "queued" ? "Waiting for the current workbook to finish." :
+                          workbook.phase === "summarizing" ? "Building dashboard summaries" :
+                          workbook.phase === "reading" ? "Reading Excel records" : "Validating the workbook"}
+                        {workbook.activeWorksheet ? " · " + workbook.activeWorksheet : ""}
+                      </p>
+                      <p>{number(workbook.processedRows || 0)} records processed
+                        {workbook.worksheetCount != null && " · " + number(workbook.worksheetsProcessed || 0) +
+                          " of " + number(workbook.worksheetCount) + " worksheets read"}
                       </p>
                       <progress
                         aria-label="Processing progress"
                         max="100"
-                        value={workbook.progress || 2}
+                        value={workbook.progress ?? 0}
                       />
-                      <small>
-                        Processing progress is estimated; record counts are
-                        exact.
-                      </small>
+                      <small>{workbook.status === "queued" ? "Queued" : (workbook.progress || 0) + "% through processing"}</small>
+                      <button type="button" className="secondary" disabled={cancelling} onClick={cancelProcessing}>
+                        {cancelling ? "Cancelling…" : "Cancel processing"}
+                      </button>
                     </>
                   )}
                 </section>
               )}
               {ready && (
                 <>
-                  {view === "dashboard" && (
-                    <WorkbookKpis workbook={workbook} sheet={sheet} />
-                  )}
-                  {view === "analytics" && sheet && (
-                    <WorkbookKpis
-                      workbook={workbook}
-                      sheet={sheet}
-                      worksheetOnly
-                    />
-                  )}
                   {view === "reports" && (
                     <div className="reports-grid">
                       <ReportCard
@@ -725,124 +723,50 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
                   )}
                   {showWorksheet && sheet && (
                     <>
-                      <WorksheetCharts
+                      {view === "dashboard" && (summary ? <BusinessOverview summary={summary} onDrill={drillToRecords} /> :
+                        <section className="panel business-loading" role="status">
+                          {businessError?.scope === queryScope ? <>
+                            <p>{businessError.message}</p>
+                            <button type="button" className="secondary" onClick={() => { setBusinessError(null); setSummaryAttempt((attempt) => attempt + 1); }}>Retry summary</button>
+                          </> : <><LoaderCircle className="spin" size={18} /> Preparing worksheet overview…</>}
+                        </section>)}
+                      <DataExplorer
+                        key={workbook._id + ":" + sheetId}
                         sheet={sheet}
-                        charts={charts}
-                        chartFailed={chartFailed}
-                        focusColumn={focusColumn}
-                        onFocus={setChartColumn}
-                        total={
-                          rowResult?.queryScope === queryScope
-                            ? rowResult.rows.total
-                            : null
-                        }
-                      />
-                      <div className="records-row">
-                        <div className="records-stack">
-                          {view === "analytics" && (
-                            <WorksheetFilters
-                              key={`${workbook._id}:${sheetId}`}
-                              headingRef={filtersHeading}
-                              sheet={sheet}
-                              search={search}
-                              onSearch={setSearch}
-                              filters={filters}
-                              onApply={setFilters}
-                            />
-                          )}
-                          <DataExplorer
-                            sheet={sheet}
-                            rows={rows}
-                            loading={loading}
-                            preview={view === "dashboard"}
-                            onExplore={exploreRecords}
-                            actions={
-                              <div className="button-row">
-                                <button
-                                  className="secondary"
-                                  disabled={excelDisabled}
-                                  onClick={() => download("xlsx")}
-                                >
-                                  <Download size={17} />{" "}
-                                  {exporting === "xlsx"
-                                    ? "Preparing Excel…"
-                                    : "Excel data"}
-                                </button>
-                                <button
-                                  className="secondary"
-                                  disabled={!!exporting}
-                                  onClick={() => download("pdf")}
-                                >
-                                  <Download size={17} />{" "}
-                                  {exporting === "pdf"
-                                    ? "Preparing PDF…"
-                                    : "PDF summary"}
-                                </button>
-                              </div>
-                            }
-                            sort={activeSort}
-                            direction={activeDirection}
-                            page={page}
-                            onPage={setPage}
-                            onSort={(column) => {
-                              setDirection(
-                                activeSort === column &&
-                                  activeDirection === "asc"
-                                  ? "desc"
-                                  : "asc",
-                              );
-                              setSort(column);
-                            }}
-                          />
-                        </div>
-                        <WorkbookStatus workbook={workbook} sheet={sheet} />
-                      </div>
-                      {sheet.columns.some(
-                        (column) => column.numericCount > 0,
-                      ) && (
-                        <details className="panel numeric-profile">
-                          <summary>Worksheet numeric summaries</summary>
-                          <div
-                            className="table-scroll"
-                            tabIndex={0}
-                            role="region"
-                            aria-label="Scrollable numeric summaries"
-                          >
-                            <table>
-                              <thead>
-                                <tr>
-                                  <th scope="col">Column</th>
-                                  <th scope="col">Sum</th>
-                                  <th scope="col">Mean</th>
-                                  <th scope="col">Numeric cells</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {sheet.columns
-                                  .filter((column) => column.numericCount > 0)
-                                  .map((column) => (
-                                    <tr key={column.key}>
-                                      <td>{column.label}</td>
-                                      <td title={column.sum}>
-                                        {number(column.sum)}
-                                      </td>
-                                      <td title={column.average}>
-                                        {number(column.average)}
-                                      </td>
-                                      <td>{number(column.numericCount)}</td>
-                                    </tr>
-                                  ))}
-                              </tbody>
-                            </table>
+                        summary={worksheetInfo}
+                        rows={rows}
+                        loading={!hasCurrentRows}
+                        headingRef={recordsHeading}
+                        search={search}
+                        onSearch={setSearch}
+                        filters={filters}
+                        onApply={(value) => { setFilters(value); setPage(1); }}
+                        drill={drill}
+                        onClearDrill={() => { setDrill(null); setPage(1); }}
+                        actions={
+                          <div className="button-row">
+                            <button type="button" className="secondary" disabled={excelDisabled} onClick={() => download("xlsx")}>
+                              <Download size={16} /> {exporting === "xlsx" ? "Preparing Excel…" : "Excel data"}
+                            </button>
+                            <button type="button" className="secondary" disabled={!!exporting} onClick={() => download("pdf")}>
+                              <Download size={16} /> {exporting === "pdf" ? "Preparing PDF…" : "PDF summary"}
+                            </button>
                           </div>
-                        </details>
-                      )}
-                      <WorksheetDetails workbook={workbook} sheet={sheet} />
+                        }
+                        sort={sort}
+                        direction={direction}
+                        page={page}
+                        onPage={setPage}
+                        onSort={(column) => {
+                          setDirection(sort === column && direction === "asc" ? "desc" : "asc");
+                          setSort(column);
+                          setPage(1);
+                        }}
+                      />
+                      {summary && <DataQuality summary={summary} filtered={Boolean(querySearch || filters.length)} />}
                     </>
                   )}
-                  {showWorksheet && !sheet && (
-                    <WorkbookStatus workbook={workbook} />
-                  )}
+                  {showWorksheet && !sheet && <section className="panel">This workbook contains no worksheets.</section>}
                 </>
               )}
             </>
@@ -931,4 +855,3 @@ function HistoryTable({ history, open }) {
     </div>
   );
 }
-

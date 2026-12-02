@@ -1,4 +1,4 @@
-import mongoose from "mongoose";
+﻿import mongoose from "mongoose";
 const { Schema } = mongoose;
 const workbookSchema = new Schema(
   {
@@ -11,6 +11,14 @@ const workbookSchema = new Schema(
       default: "queued",
     },
     progress: { type: Number, default: 0 },
+    phase: String,
+    activeWorksheet: String,
+    worksheetCount: Number,
+    worksheetsProcessed: Number,
+    processedCells: Number,
+    storedBytes: Number,
+    cleanupPending: Boolean,
+    summaries: Schema.Types.Mixed,
     processedRows: { type: Number, default: 0 },
     error: String,
     deadline: Date,

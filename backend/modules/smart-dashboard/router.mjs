@@ -1,13 +1,19 @@
-import express from "express";
+﻿import express from "express";
 import rateLimit from "express-rate-limit";
 import multer from "multer";
 import mongoose from "mongoose";
-import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
 import { randomUUID } from "node:crypto";
-import { mkdir, unlink, open } from "node:fs/promises";
-import { config, jobLifetime } from "./config.mjs";
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
+import { unlink, open } from "node:fs/promises";
+import { join } from "node:path";
+import { config, jobLifetime, MiB, uploadLimits } from "./config.mjs";
 import { buildQuery } from "./query.mjs";
+import { businessContext, drillPredicate, refreshDeadlines, summarizeBusiness } from "./business.mjs";
+import { openScratch, requireDisk, scratchBudget } from "./scratch.mjs";
+import { streamWorksheet } from "./export.mjs";
+import { parseBusinessDate } from "../../../shared/smart-dashboard-semantics.mjs";
 export function createRouter({ uploads, Workbook, DataRow, jobs }) {
   const app = express.Router();
   app.use((_req, res, next) => {
@@ -28,12 +34,157 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
     res.once("close", release);
     next();
   }
+  const activeQueries = new Set();
+  async function withScratch(sheet, res, operation, sortBytes = 0, lane = "records") {
+    if (activeQueries.has(lane)) throw Object.assign(Error("A large worksheet query is running. Try again shortly."), { status: 429 });
+    activeQueries.add(lane);
+    const path = join(uploads, "query-" + randomUUID() + ".sqlite");
+    const budget = scratchBudget(sheet.rowCount, 0) + 3 * sortBytes;
+    const controller = new AbortController();
+    const close = () => controller.abort();
+    res.once("close", close);
+    try {
+      await requireDisk(uploads, budget);
+      return await operation(path, controller.signal, budget);
+    } catch (error) {
+      if (error.errcode === 13 || error.code === "ENOSPC") {
+        throw Object.assign(Error("Temporary space for this query ran out. Try a narrower filter."), { status: 507 });
+      }
+      throw error;
+    } finally {
+      res.off("close", close);
+      await unlink(path).catch(() => {});
+      activeQueries.delete(lane);
+    }
+  }
+  async function* scan(match, keys, signal, limit = config.queryTimeout, pageOptions = {}) {
+    const projection = keys ? Object.fromEntries(keys.map((key) => ["values." + key, 1])) : { values: 1 };
+    const cursor = DataRow.collection.find(match, {
+      projection: { ...projection, rowNumber: 1, _id: 0 },
+      sort: { rowNumber: 1 }, batchSize: keys ? 64 : 8, maxTimeMS: limit, signal, ...pageOptions,
+    });
+    try {
+      for await (const row of cursor) yield { rowNumber: row.rowNumber, values: row.values || {} };
+    } finally {
+      await cursor.close();
+    }
+  }
+  async function* queryRows(match, keys, signal) {
+    const deadline = AbortSignal.timeout(config.queryTimeout);
+    try {
+      yield* scan(match, keys, AbortSignal.any([signal, deadline]));
+    } catch (error) {
+      if (deadline.aborted && !signal.aborted) {
+        throw Object.assign(Error("The worksheet query timed out. Try a narrower filter."), { status: 503 });
+      }
+      throw error;
+    }
+  }
+  function worksheetQuery(req) {
+    const context = businessContext(req.sheet);
+    const keys = new Set(context.dates.map((column) => column.key));
+    const query = buildQuery(req.workbook, req.sheet, req.query, keys);
+    const parseDate = (row, key) => parseBusinessDate(row.values[key], req.sheet.date1904);
+    const filteredDates = (row) => query.dateFilters.every(({ key, op, date }) => {
+      const value = parseDate(row, key);
+      return value && (op === "eq" ? value === date : op === "gte" ? value >= date : value <= date);
+    });
+    return { ...query, context, parseDate, filteredDates };
+  }
+  function matchesSelection(req, query, drill = true) {
+    const predicate = drill && req.query.drill !== undefined ? drillPredicate(query.context, req.query.drill) : null;
+    return (row) => (!predicate || predicate(row)) && query.filteredDates(row);
+  }
+  async function indexSelection(path, budget, descending, dates, signal) {
+    const worker = new Worker(new URL("./sort-scratch.mjs", import.meta.url), {
+      workerData: { path, budget, descending, dates }, resourceLimits: { maxOldGenerationSizeMb: 32 },
+    });
+    const deadline = AbortSignal.timeout(config.queryTimeout);
+    try {
+      const [code] = await once(worker, "exit", { signal: AbortSignal.any([signal, deadline]) });
+      if (code !== 0) throw Error("The worksheet sort did not finish.");
+    } catch (error) {
+      await worker.terminate();
+      if (deadline.aborted && !signal.aborted) {
+        throw Object.assign(Error("The worksheet sort timed out. Try a narrower filter."), { status: 503 });
+      }
+      throw error;
+    }
+  }
+  async function materialize(req, res, query, operation) {
+    const key = req.query.sort;
+    const semanticDate = query.dateSort;
+    const direction = req.query.direction === "desc" ? "DESC" : "ASC";
+    const sortBytes = key && !semanticDate ? Math.min(req.workbook.storedBytes || config.storedMB * MiB, config.storedMB * MiB) : 0;
+    const select = matchesSelection(req, query);
+    return withScratch(req.sheet, res, async (path, signal, budget) => {
+      let db = openScratch(path, budget);
+      try {
+        db.exec("CREATE TABLE selected (rowNumber INTEGER PRIMARY KEY, kind INTEGER, value); BEGIN");
+        const insert = db.prepare("INSERT INTO selected VALUES (?, ?, ?)");
+        const candidate = typeof req.query.drill === "string" ? JSON.parse(req.query.drill).key : undefined;
+        const extra = req.sheet.columns.find((column) => column.key === candidate)?.key;
+        const needsData = req.query.drill !== undefined || query.dateFilters.length;
+        const keys = [...new Set([...(needsData ? query.context.keys : []), key, extra].filter(Boolean))];
+        let total = 0;
+        for await (const row of queryRows(query.match, keys, signal)) {
+          if (!select(row)) continue;
+          const value = key ? (semanticDate ? query.parseDate(row, key) : row.values[key]) : null;
+          const kind = semanticDate ? Number(value == null) :
+            value == null ? 0 : typeof value === "number" ? 1 : typeof value === "boolean" ? 3 : 2;
+          insert.run(row.rowNumber, kind, value == null ? null : typeof value === "boolean" ? Number(value) : value);
+          total++;
+        }
+        db.exec("COMMIT");
+        if (key) {
+          db.close();
+          db = undefined;
+          await indexSelection(path, budget, direction === "DESC", Boolean(semanticDate), signal);
+          db = openScratch(path, budget);
+        }
+        const order = key ? "kind " + (semanticDate ? "ASC" : direction) + ", value " + direction + ", rowNumber" : "rowNumber";
+        const page = db.prepare("SELECT rowNumber FROM selected ORDER BY " + order + " LIMIT ? OFFSET ?");
+        const ids = db.prepare("SELECT rowNumber FROM selected ORDER BY " + order);
+        return await operation({ total, page, ids, signal });
+      } finally {
+        db?.close();
+      }
+    }, sortBytes);
+  }
+  async function orderedRows(match, numbers, signal) {
+    if (!numbers.length) return [];
+    const rows = await DataRow.collection.find({ ...match, rowNumber: { $in: numbers } }, {
+      projection: { values: 1, rowNumber: 1, _id: 0 }, maxTimeMS: config.queryTimeout, signal, batchSize: 8,
+    }).toArray();
+    const byNumber = new Map(rows.map((row) => [row.rowNumber, row]));
+    return numbers.map((number) => byNumber.get(number)).filter(Boolean);
+  }
+  async function* recordsByNumber(match, ids, signal) {
+    let batch = [];
+    for (const { rowNumber } of ids) {
+      batch.push(rowNumber);
+      if (batch.length < 8) continue;
+      yield* await orderedRows(match, batch, signal);
+      batch = [];
+    }
+    yield* await orderedRows(match, batch, signal);
+  }
+  async function sendRows(res, records, page, pageSize, total, signal) {
+    res.type("json");
+    res.write('{"rows":[');
+    let separator = "";
+    for await (const row of records) {
+      if (!res.write(separator + JSON.stringify(row))) await once(res, "drain", { signal });
+      separator = ",";
+    }
+    res.end('],"total":' + total + ',"page":' + page + ',"pageSize":' + pageSize + '}');
+  }
   const upload = multer({
     storage: multer.diskStorage({
       destination: uploads,
       filename: (_req, _file, cb) => cb(null, `${randomUUID()}.xlsx`),
     }),
-    limits: { fileSize: config.uploadMB * 1024 * 1024, files: 1, fields: 0, headerPairs: 32 },
+    limits: { fileSize: uploadLimits.maxUploadBytes + 1, files: 1, fields: 0, headerPairs: 32 },
     fileFilter: (_req, file, cb) => {
       if (!/\.xlsx$/i.test(file.originalname))
         return cb(
@@ -57,6 +208,7 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
       cb(null, true);
     },
   });
+  app.get("/limits", (_req, res) => res.json(uploadLimits));
   app.post(
     "/workbooks",
     rateLimit({ windowMs: 60000, limit: 10, keyGenerator: (req) => String(req.user._id) }),
@@ -65,6 +217,7 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
     async (req, res) => {
       if (!req.file) return res.status(400).json({ error: "Choose a workbook." });
       try {
+        if (req.file.size > uploadLimits.maxUploadBytes) throw new multer.MulterError("LIMIT_FILE_SIZE");
         const file = await open(req.file.path, "r");
         const signature = Buffer.alloc(4);
         try {
@@ -102,7 +255,7 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
     const filter = { owner: String(req.user._id) };
     const [items, total] = await Promise.all([
       Workbook.find(filter)
-        .select("-sheets -relationships")
+        .select("-sheets -relationships -summaries -cleanupPending")
         .sort({ createdAt: -1 })
         .skip((page - 1) * 20)
         .limit(20)
@@ -114,12 +267,16 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
   app.param("id", async (req, res, next, id) => {
     if (!mongoose.isValidObjectId(id))
       return res.status(400).json({ error: "Invalid workbook ID." });
-    const workbook = await Workbook.findOne({ _id: id, owner: String(req.user._id) }).lean();
+    const workbook = await Workbook.findOne({ _id: id, owner: String(req.user._id) }).select("-summaries -cleanupPending").lean();
     if (!workbook) return res.status(404).json({ error: "Workbook not found." });
     req.workbook = workbook;
     next();
   });
   app.get("/workbooks/:id", (req, res) => res.json(req.workbook));
+  app.post("/workbooks/:id/cancel", async (req, res) => {
+    if (!await jobs.cancel(String(req.workbook._id))) return res.status(409).json({ error: "This workbook is no longer processing." });
+    res.status(202).json({ status: "failed", error: "Processing cancelled. Upload the workbook again to retry." });
+  });
   app.param("sheet", (req, res, next, id) => {
     if (req.workbook.status !== "ready")
       return res.status(409).json({ error: "Workbook is not ready." });
@@ -128,27 +285,63 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
     req.sheet = sheet;
     next();
   });
+  app.get("/workbooks/:id/sheets/:sheet/business", async (req, res) => {
+    const query = worksheetQuery(req);
+    const unfiltered = !req.query.search && !req.query.filters && !req.query.filterColumn;
+    const key = "summaries." + req.sheet.id;
+    if (unfiltered) {
+      const cached = await Workbook.findById(req.workbook._id).select(key).lean();
+      const summary = cached?.summaries?.[req.sheet.id];
+      if (summary) return res.json(refreshDeadlines(summary));
+    }
+    const summary = await withScratch(req.sheet, res, async (path, signal) => {
+      async function* filtered() {
+        for await (const row of queryRows(query.match, query.context.keys, signal)) {
+          if (query.filteredDates(row)) yield row;
+        }
+      }
+      return summarizeBusiness(query.context, filtered(), path);
+    }, 0, "summary");
+    if (res.destroyed) return;
+    if (unfiltered) await Workbook.updateOne({ _id: req.workbook._id, status: "ready" }, { $set: { [key]: summary } });
+    res.json(summary);
+  });
   app.get("/workbooks/:id/sheets/:sheet/rows", async (req, res) => {
-    const { match, sort } = buildQuery(req.workbook, req.sheet, req.query);
+    const query = worksheetQuery(req);
     const page = Math.max(1, Math.min(200000, parseInt(req.query.page) || 1));
-    const pageSize = Math.max(
-      1,
-      Math.min(100, parseInt(req.query.pageSize) || 25),
-    );
-    const [rows, total] = await Promise.all([
-      DataRow.find(match)
-        .sort(sort)
-        .skip((page - 1) * pageSize)
-        .limit(pageSize)
-        .select("values rowNumber -_id")
-        .lean()
-        .maxTimeMS(config.queryTimeout),
-      DataRow.countDocuments(match).maxTimeMS(config.queryTimeout),
-    ]);
-    res.json({ rows, total, page, pageSize });
+    const pageSize = Math.max(1, Math.min(100, parseInt(req.query.pageSize) || 25));
+    if (req.query.sort || req.query.drill !== undefined || query.dateFilters.length) {
+      return materialize(req, res, query, async (selection) => {
+        const ids = selection.page.all(pageSize, (page - 1) * pageSize);
+        await sendRows(res, recordsByNumber(query.match, ids, selection.signal), page, pageSize, selection.total, selection.signal);
+      });
+    }
+    const total = req.query.search || req.query.filters || req.query.filterColumn ?
+      await DataRow.countDocuments(query.match).maxTimeMS(config.queryTimeout) : req.sheet.rowCount;
+    const controller = new AbortController();
+    const close = () => controller.abort();
+    res.once("close", close);
+    try {
+      const records = scan(query.match, null, controller.signal, config.queryTimeout, { skip: (page - 1) * pageSize, limit: pageSize });
+      await sendRows(res, records, page, pageSize, total, controller.signal);
+    } finally {
+      res.off("close", close);
+    }
   });
   app.get("/workbooks/:id/sheets/:sheet/chart", async (req, res) => {
-    const { match } = buildQuery(req.workbook, req.sheet, req.query);
+    const query = worksheetQuery(req);
+    const { match } = query;
+    if (query.dateFilters.length) {
+      const numbers = await withScratch(req.sheet, res, async (_path, signal) => {
+        const ids = [];
+        for await (const row of queryRows(match, query.context.keys, signal)) {
+          if (query.filteredDates(row)) ids.push(row.rowNumber);
+        }
+        return ids;
+      });
+      if (res.destroyed) return;
+      match.rowNumber = { $in: numbers };
+    }
     const column = req.sheet.columns.find((c) => c.key === req.query.column);
     if (!column) return res.status(400).json({ error: "Choose a chart column." });
     const key = `$values.${column.key}`;
@@ -199,36 +392,23 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
     });
   });
   app.get("/workbooks/:id/sheets/:sheet/export.xlsx", reserveExport, async (req, res) => {
-    const { match, sort } = buildQuery(req.workbook, req.sheet, req.query);
-    res.setHeader(
-      "Content-Type",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    );
-    res.setHeader(
-      "Content-Disposition",
-      'attachment; filename="worksheet-report.xlsx"',
-    );
-    const book = new ExcelJS.stream.xlsx.WorkbookWriter({
-      stream: res,
-      useStyles: false,
-      useSharedStrings: false,
-    });
-    const sheet = book.addWorksheet("Data");
-    sheet.addRow(req.sheet.columns.map((c) => c.label)).commit();
-    const cursor = DataRow.find(match)
-      .sort(sort)
-      .lean()
-      .maxTimeMS(config.queryTimeout)
-      .cursor();
-    res.on("close", () => void cursor.close().catch(() => {}));
-    for await (const row of cursor) {
-      if (res.destroyed) break;
-      sheet
-        .addRow(req.sheet.columns.map((c) => row.values[c.key] ?? null))
-        .commit();
+    const query = worksheetQuery(req);
+    const send = (records) => {
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", 'attachment; filename="worksheet-report.xlsx"');
+      return streamWorksheet(res, req.sheet.columns, records);
+    };
+    if (req.query.sort || req.query.drill !== undefined || query.dateFilters.length) {
+      return materialize(req, res, query, ({ ids, signal }) => send(recordsByNumber(query.match, ids.iterate(), signal)));
     }
-    sheet.commit();
-    await book.commit();
+    const controller = new AbortController();
+    const close = () => controller.abort();
+    res.once("close", close);
+    try {
+      await send(scan(query.match, null, controller.signal, config.timeout));
+    } finally {
+      res.off("close", close);
+    }
   });
   app.get("/workbooks/:id/export.pdf", reserveExport, (req, res) => {
     if (req.workbook.status !== "ready") return res.status(409).json({ error: "Workbook is not ready." });
@@ -246,13 +426,15 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
       .text(`Status: ${req.workbook.status}`)
       .text("Workbook-wide summary; interactive filters are not applied.");
     for (const sheet of req.workbook.sheets) {
+      const context = businessContext(sheet);
+      const missing = context.meaningful.reduce((total, column) => total + column.missing, 0);
       doc.moveDown().fontSize(16).text(sheet.name);
       doc
         .fontSize(11)
         .text(
-          `${sheet.rowCount} records | ${sheet.columnCount} columns | ${sheet.missingCells} missing cells | ${sheet.duplicateRows} duplicate records`,
+          `${sheet.rowCount} records | ${context.meaningful.length} columns | ${missing} missing cells | ${sheet.duplicateRows} duplicate records`,
         );
-      for (const c of sheet.columns.filter((c) => c.numericCount)) {
+      for (const c of context.metrics.filter((c) => c.numericCount)) {
         doc.text(
           `${c.label}: numeric count ${c.numericCount}; sum ${c.sum}; mean ${c.average}; min ${c.min}; max ${c.max}`,
         );
@@ -261,18 +443,20 @@ export function createRouter({ uploads, Workbook, DataRow, jobs }) {
     doc.end();
   });
   app.use((error, req, res, _next) => {
+    if (res.destroyed) return;
     if (res.headersSent) {
       res.destroy();
       return;
     }
     const status =
       error instanceof multer.MulterError ? 413 : error.status || 500;
-    if (status >= 500) console.error(error);
+    if (status >= 500 && ![503, 507].includes(status)) console.error("Smart Dashboard:", error.name, error.code);
     res.status(status).json({
       error:
-        status >= 500
-          ? "The request could not be completed. Check the API log."
-          : error.message,
+        error.code === "LIMIT_FILE_SIZE" ? "Choose an Excel workbook up to " + config.uploadMB + " MiB." :
+          status >= 500 && ![503, 507].includes(status)
+            ? "The request could not be completed. Check the API log."
+            : error.message,
     });
   });
   return app;
