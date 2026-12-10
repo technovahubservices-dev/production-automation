@@ -7,9 +7,13 @@ const Worker = require('../models/Worker');
 const WorkEntry = require('../models/WorkEntry');
 const Settings = require('../models/SystemSettings');
 const eligibility = require('../services/attendanceEligibility');
+const ClientAccess = require('../models/ClientAccess');
+const { activeClientPolicy } = require('./fixtures/activeClientPolicy');
 test('authenticated worker management and Admin work entry flow', async () => {
   process.env.JWT_SECRET = 'worker-flow-test-only';
   const originals = [User.findById, Worker.findOne, Worker.find, Worker.create, Worker.findByIdAndUpdate, WorkEntry.create, Settings.findOne];
+  const originalClientAccess = ClientAccess.findOne;
+  ClientAccess.findOne = () => ({ lean: async () => activeClientPolicy });
   const originalEligibility = eligibility.getCheckedInWorkers;
   // This worker-management test supplies attendance eligibility separately.
   eligibility.getCheckedInWorkers = async ({ employeeId }) => records.filter(w => w.employeeId === employeeId && w.status === 'Active');
@@ -74,5 +78,6 @@ test('authenticated worker management and Admin work entry flow', async () => {
     await new Promise(resolve => server.close(resolve));
     [User.findById, Worker.findOne, Worker.find, Worker.create, Worker.findByIdAndUpdate, WorkEntry.create, Settings.findOne] = originals;
     eligibility.getCheckedInWorkers = originalEligibility;
+    ClientAccess.findOne = originalClientAccess;
   }
 });

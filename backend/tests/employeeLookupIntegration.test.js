@@ -1,3 +1,4 @@
+const { seedActiveClientPolicy } = require("./fixtures/activeClientPolicy");
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -24,9 +25,10 @@ test('MongoDB employee master: creation, all ten signed/proxied lookups, depende
     for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
     Object.assign(process.env, env);
   });
-  const repl = await MongoMemoryReplSet.create({ binary: { version: '8.0.17', downloadDir: path.resolve(__dirname, '../../.test-mongodb') }, replSet: { count: 1 } });
+  const repl = await MongoMemoryReplSet.create({ binary: { version: '8.0.17', downloadDir: path.resolve(__dirname, '../../.test-mongodb') }, replSet: { count: 1, args: ['--setParameter', 'indexBuildMinAvailableDiskSpaceMB=0'] } });
   t.after(() => repl.stop());
   await mongoose.connect(repl.getUri('employee_master_test'));
+  await seedActiveClientPolicy();
   t.after(() => mongoose.disconnect());
   await Promise.all([Worker, User, WorkEntry, AttendanceSession].map(model => model.init()));
   const superadmin = await User.create({ name: 'Test owner', username: 'employee-test-owner', role: 'superadmin', password: 'isolated-password' });

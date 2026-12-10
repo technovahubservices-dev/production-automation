@@ -109,7 +109,8 @@ const Settings = await compile("../frontend/src/pages/Settings.jsx", "Settings",
 });
 assert.ok(renderToStaticMarkup(Settings({ user: { role: "superadmin" } })).includes("PASSWORD MANAGEMENT"));
 assert.ok(!renderToStaticMarkup(Settings({ user: { role: "admin" } })).includes("PASSWORD MANAGEMENT"));
-for (const text of ["Facility information", "Department configuration", "Shift timings", "Measurement units", "Daily report configuration", "SAVE SETTINGS"]) {
+assert.ok(!renderToStaticMarkup(Settings({ user: { role: "superadmin", managedIdentity: true } })).includes("PASSWORD MANAGEMENT"));
+for (const text of ["Facility information", "Departments &amp; measurement units", "Shift timings", "Daily report configuration", "SAVE SETTINGS"]) {
   assert.ok(renderToStaticMarkup(Settings({ user: { role: "superadmin" } })).includes(text));
 }
 await nodes(Settings({ user: { role: "superadmin" } })).find((node) => node.props?.className === "settingsSaveButton").props.onClick();

@@ -6,6 +6,7 @@ const User = require("../models/User");
 // ======================================================
 
 const protect = async (req, res, next) => {
+  if (req.app?.locals.managedGateway) return req.app.locals.managedGateway.protect(req, res, next);
   try {
     const authHeader = req.headers.authorization;
 

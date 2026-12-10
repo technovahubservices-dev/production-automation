@@ -5,6 +5,7 @@ const { rateLimit } = require('express-rate-limit');
 const webauthn = require('@simplewebauthn/server');
 const Worker = require('../models/Worker');
 const { protect, superAdminOnly } = require('../middleware/authMiddleware');
+const { requireClientModule } = require('../middleware/clientAccessMiddleware');
 
 const normalizeId = value => typeof value === 'string' ? value.trim().toUpperCase() : '';
 const validAction = value => ['CHECK_IN', 'CHECK_OUT'].includes(value);
@@ -38,7 +39,7 @@ function createAttendanceBiometricRoutes({ connection, models, delivery, config 
   const { AttendanceOperator, Employee, VerificationSession, AuditLog } = models;
   const { rpID, rpName, origins } = config;
   const router = express.Router();
-  router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); }, protect, superAdminOnly);
+  router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); }, protect, superAdminOnly, requireClientModule('attendance'));
   router.use(rateLimit({ windowMs: 60_000, limit: 120, keyGenerator: req => String(req.user._id),
     standardHeaders: true, legacyHeaders: false, handler: (_req, res) => fail(res, 'Too many verification requests. Try again in a minute.', 429) }));
   router.use(async (req, res, next) => {

@@ -279,6 +279,8 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
       });
     return () => abort.abort();
   }, [workbook?._id, workbook?.status, sheetId, sheet, filterParams, request, showWorksheet, queryScope, sheetScope, summaryAttempt]);
+  const uploadKeys = useRef(new WeakMap());
+
   function upload(file) {
     if (!file || uploadRequest.current) return;
     setError("");
@@ -309,6 +311,11 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
     uploadRequest.current = xhr;
     xhr.onloadend = () => { uploadRequest.current = null; };
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    if (token.startsWith("st3a_")) {
+      const key = uploadKeys.current.get(file) || crypto.randomUUID();
+      uploadKeys.current.set(file, key);
+      xhr.setRequestHeader("Idempotency-Key", key);
+    }
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable)
         setUploadProgress(Math.round((e.loaded / e.total) * 100));
@@ -317,6 +324,7 @@ export default function SmartDashboard({ onSessionExpired, onAccessDenied }) {
       if (xhr.status === 403) onAccessDenied();
       if (xhr.status === 401 && localStorage.getItem("token") === token) onSessionExpired();
       setUploadProgress(null);
+      if (xhr.status !== 0 && xhr.status < 500 && xhr.status !== 429) uploadKeys.current.delete(file);
       if (xhr.status !== 202 || !xhr.response?._id) {
         setError(apiError(xhr.status, xhr.response, "Upload failed."));
         return;

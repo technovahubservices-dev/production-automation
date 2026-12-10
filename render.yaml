@@ -27,5 +27,7 @@ services:
         sync: false
       - key: JWT_SECRET
         sync: false
+      - key: TECHNOVAHUB_JWT_SECRET
+        sync: false
       - key: BIOMETRIC_SERVICE_SECRET
         sync: false

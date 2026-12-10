@@ -3,6 +3,14 @@
     {
       "source": "/smart-dashboard",
       "destination": "/index.html"
+    },
+    {
+      "source": "/technovahub",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/technovahub/:path*",
+      "destination": "/index.html"
     }
   ]
 }

@@ -22,6 +22,7 @@ Four local `.env` files have been generated for this workspace. On a fresh copy 
 
 ```powershell
 node backend/scripts/configureLocalIntegration.js
+Copy-Item backend/.env backend/.env.local
 ```
 
 The helper refuses to overwrite any existing `.env`. It generates random login, enrollment, and service secrets, uses only the dedicated local replica set below, and does not connect to a database. On another machine, edit the two project paths in these instructions as needed.

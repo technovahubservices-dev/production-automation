@@ -8,8 +8,9 @@ const {
 } = require("../controllers/workerController");
 
 const { protect, superAdminOnly } = require("../middleware/authMiddleware");
+const { requireStarlitWebsiteAccess } = require("../middleware/clientAccessMiddleware");
 const router = express.Router();
-router.use(protect);
+router.use(protect, requireStarlitWebsiteAccess);
 
 router.get("/", getWorkers);
 

@@ -2434,3 +2434,20 @@ button {
 .settingsDepartmentMaster select{width:100%;min-height:42px;padding:0 10px;border:1px solid #d1cdc3;border-radius:4px;background:#fffdf8;color:#172126;font:inherit}
 @media(max-width:1000px){.settingsOrganizedGrid{grid-template-columns:1fr}}
 @media(max-width:480px){.settingsDepartmentColumns,.settingsDepartmentMaster .settingsDepartmentRow{grid-template-columns:minmax(0,1fr) 44px 100px;gap:8px}.settingsDepartmentColumns{padding-inline:16px}.settingsDepartmentMaster .settingsDepartmentList{padding-inline:16px}}
+.navItemLocked { color: #8b929b; }
+.navItemLocked:hover { background: transparent; }
+.navLock { margin-left: auto; opacity: .8; }
+.accessGate, .accessRestricted { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f5f7fa; color: #34465a; font-family: inherit; }
+.accessRestricted > div { width: min(100%, 460px); padding: 38px; text-align: center; border: 1px solid #e1e7ed; border-radius: 16px; background: #fff; box-shadow: 0 20px 60px #23344912; }
+.accessRestricted svg { color: #a9504d; }
+.accessRestricted span { display: block; margin-top: 14px; font-size: 11px; letter-spacing: 1.5px; color: #7d8996; }
+.accessRestricted h1 { margin: 12px 0; font-size: 25px; color: #26384a; }
+.accessRestricted p { color: #657587; line-height: 1.6; }
+.accessRestricted .accessRestrictedHint { font-size: 13px; }
+.accessRestricted button { border: 0; border-radius: 7px; padding: 10px 17px; background: #273e58; color: white; cursor: pointer; margin: 12px 5px 0; }
+.accessRestricted button.accessLogout { background: #edf1f5; color: #34465a; }
+.moduleRestricted { margin: 36px; min-height: 280px; display: grid; place-content: center; justify-items: center; text-align: center; border: 1px solid #e4e9ef; border-radius: 14px; background: #fff; color: #475a6e; }
+.moduleRestricted svg { color: #a9504d; }
+.moduleRestricted h2 { margin: 14px 0 5px; font-size: 21px; }
+.moduleRestricted p { margin: 0; color: #728092; }
+@media (max-width: 600px) { .accessRestricted > div { padding: 28px 20px; } .moduleRestricted { margin: 18px; padding: 22px; } }

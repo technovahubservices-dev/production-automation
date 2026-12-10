@@ -1,4 +1,4 @@
-import defaultDepartments from "../../../shared/departments.json";
+import defaultDepartments from "../../../shared/departments.json" with { type: "json" };
 // Stored weight fields remain kilograms. Conversion is for display only.
 const fields = { CNC: "cuttingWeight", PTW: "weight", SETTING: "weight", WELDING: "rmt" };
 const numeric = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;

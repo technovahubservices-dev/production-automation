@@ -11,6 +11,7 @@ const {
   updateWorkEntry,
   deleteWorkEntry,
 } = require("../controllers/workEntryController");
+const { requireStarlitWebsiteAccess } = require("../middleware/clientAccessMiddleware");
 
 const router = express.Router();
 
@@ -20,7 +21,7 @@ const router = express.Router();
    Superadmin -> All / filtered records
 ========================================= */
 
-router.get("/", protect, getWorkEntries);
+router.get("/", protect, requireStarlitWebsiteAccess, getWorkEntries);
 
 /* =========================================
    CREATE WORK ENTRY
@@ -28,7 +29,7 @@ router.get("/", protect, getWorkEntries);
    Superadmin -> Any allowed date
 ========================================= */
 
-router.post("/", protect, createWorkEntry);
+router.post("/", protect, requireStarlitWebsiteAccess, createWorkEntry);
 
 /* =========================================
    UPDATE WORK ENTRY
@@ -39,6 +40,7 @@ router.patch(
   "/:id",
   protect,
   superAdminOnly,
+  requireStarlitWebsiteAccess,
   updateWorkEntry
 );
 
@@ -50,6 +52,7 @@ router.patch(
 router.delete(
   "/:id",
   protect,
+  requireStarlitWebsiteAccess,
   deleteWorkEntry
 );
 

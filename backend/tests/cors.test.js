@@ -33,7 +33,7 @@ test('production HTTP stack: CORS, preflight, MongoDB login and JWT permissions'
   });
   const repl = await MongoMemoryReplSet.create({
     binary: { version: '8.0.17', downloadDir: path.resolve(__dirname, '../../.test-mongodb') },
-    replSet: { count: 1 }, instanceOpts: [{ ip: '127.0.0.1' }],
+    replSet: { count: 1, args: ['--setParameter', 'indexBuildMinAvailableDiskSpaceMB=0'] }, instanceOpts: [{ ip: '127.0.0.1' }],
   });
   t.after(() => repl.stop());
   await mongoose.connect(repl.getUri('cors_login_test'));

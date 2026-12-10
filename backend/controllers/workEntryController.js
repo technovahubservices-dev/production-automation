@@ -157,7 +157,11 @@ exports.createWorkEntry = async (req, res) => {
     // -----------------------------------------
     let selectedWorker;
     try {
-      [selectedWorker] = await attendanceEligibility.getCheckedInWorkers({ employeeId: employeeId.trim().toUpperCase() });
+      const normalizedEmployeeId = employeeId.trim().toUpperCase();
+      const gateway = req.app?.locals.managedGateway;
+      [selectedWorker] = gateway
+        ? await gateway.checkedInWorkers(req, normalizedEmployeeId)
+        : await attendanceEligibility.getCheckedInWorkers({ employeeId: normalizedEmployeeId });
     } catch {
       return res.status(503).json({
         success: false,

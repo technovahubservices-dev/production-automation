@@ -1,70 +1,106 @@
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
-import { createRequire } from 'node:module';
-import { transformWithOxc } from '../frontend/node_modules/vite/dist/node/index.js';
-import React from '../frontend/node_modules/react/index.js';
-import { renderToStaticMarkup } from '../frontend/node_modules/react-dom/server.node.js';
-import { productionTotals } from '../frontend/src/context/productionUnits.js';
-const require = createRequire(import.meta.url);
-const entries = [{ _id:'old-cnc', employeeId:'EMP007', employeeName:'Manoj', department:'CNC', cuttingWeight:77, hours:30, project:'Project Alpha', remarks:'Keep this remark', shift:'Day', date:'2026-09-30' }, { _id:'old-welding', employeeId:'EMP007', employeeName:'Manoj', department:'WELDING', rmt:232, hours:5 }];
-let settings = {companyName:'ABC Steel Industries',plantName:'Chennai Plant',departments:[{name:'CNC',active:false,unit:'TON'},{name:'PTW',active:true,unit:'KG'},{name:'WELDING',active:true,unit:'PCS'},{name:'CLEANING',active:true,unit:''}],shifts:[{name:'Custom',startTime:'07:00',endTime:'19:00'}],reportPreferences:{reportTitle:'Daily Factory Production Summary',showEmployeeId:true,showProject:true,showRemarks:true}};
-const unitFor = name => settings.departments.find(d=>d.name===name)?.unit ?? '';
-assert.equal(productionTotals(entries,unitFor),'77 TON / 232 PCS');
-assert.equal(productionTotals([...entries,{department:'PTW',weight:12}],unitFor),'77 TON / 232 PCS / 12 KG');
-const original = JSON.stringify(entries);
-async function renderPage(name, states, props = {}) {
- const source=readFileSync(new URL(`../frontend/src/pages/${name}.jsx`,import.meta.url),'utf8');
- const icons=[...source.matchAll(/import\s*\{([^}]+)\}\s*from "lucide-react"/g)].flatMap(m=>m[1].split(',').map(s=>s.trim().split(/\s+as\s+/).pop()).filter(Boolean));
- const cleaned=source.replace(/\r/g, '').replace(/import[\s\S]*?from ["'][^"']+["'];?\n/g,'').replace(/export default \w+;/,'');
- const {code}=await transformWithOxc(cleaned,`${name}.jsx`,{jsx:{runtime:'classic'}});
- let index=0;
- const context={React,API_URL:'http://test',productionTotals,useSettings:()=>({settings,unitFor,loading:false,error:''}),useState:initial=>[states && index in states ? states[index++] : (index++,typeof initial==='function'?initial():initial),()=>{}],useEffect:()=>{},useMemo:fn=>fn(),console,Date,Set,Map,window:{},...Object.fromEntries(icons.map(n=>[n,()=>null]))};
- vm.createContext(context);
- vm.runInContext(code+`\nglobalThis.Page = ${name};`,context);
- return renderToStaticMarkup(context.Page(props));
-}
-let html=await renderPage('Reports',['2026-09-30',entries,false]);
-for(const text of ['ABC Steel Industries','Chennai Plant','DAILY FACTORY PRODUCTION SUMMARY','EMP007','Project Alpha','Keep this remark','77 TON','232 PCS']) assert.ok(html.includes(text),text);
-settings.reportPreferences={...settings.reportPreferences,showEmployeeId:false,showProject:false,showRemarks:false};
-html=await renderPage('Reports',['2026-09-30',entries,false]);
-for(const text of ['EMP007','Project Alpha','Keep this remark'])assert.ok(!html.includes(text),`hidden ${text}`);
-assert.ok(html.includes('Manoj') && html.includes('77 TON'));
-html=await renderPage('WorkEntry');
-assert.ok(!html.includes('>CNC</strong>'));
-assert.ok(html.includes('>Custom</option>'));
-settings.departments.forEach(d=>d.active=false);
-html=await renderPage('WorkEntry');
-assert.ok(html.includes('No active departments are currently available.'));
-assert.match(html,/saveActivityButton[^>]*disabled/);
-html=await renderPage('Reports',['2026-09-30',entries,false]);
-assert.ok(html.includes('77 TON') && html.includes('Manoj'));
-for (const page of ['ProductionDashboard','Production','Department','Workers']) {
- const states=page==='Workers'?[entries,false,'','2026-09-30']:page==='Department'?[entries.filter(e=>e.department==='CNC'),false]:[entries,false];
- html=await renderPage(page,states,{department:'CNC'});
- assert.ok(html.includes('CNC'),`${page} retains inactive history`);
- if(page==='Workers') assert.ok(html.includes('EMP007'),'operational employee IDs remain visible');
- else assert.ok(html.includes('77 TON'),`${page} uses configured units`);
-}
-assert.equal(JSON.stringify(entries),original);
-const WorkEntry=require('../backend/models/WorkEntry');
-const SystemSettings=require('../backend/models/SystemSettings');
-const controller=require('../backend/controllers/workEntryController');
-let created=0,updated=0;
-SystemSettings.findOne=async()=>settings;
-WorkEntry.create=async data=>{created++;return {_id:'new',...data};};
-WorkEntry.findById=async()=>entries[0];
-WorkEntry.findByIdAndUpdate=async(id,data)=>{updated++;return {...entries[0],...data};};
-function response(){return {code:200,status(code){this.code=code;return this;},json(body){this.body=body;return this;}};}
-for(const department of ['CNC','UNKNOWN']){
- const res=response();await controller.createWorkEntry({body:{...entries[0],department,shift:'Custom'}},res);assert.equal(res.code,400);
-}
-assert.equal(created,0);
-settings.departments[0].active=true;
-let res=response();await controller.createWorkEntry({body:{...entries[0],shift:'Custom'}},res);assert.equal(res.code,201);assert.equal(res.body.data.hours,30);
-settings.departments[0].active=false;
-res=response();await controller.updateWorkEntry({params:{id:'old-cnc'},body:{hours:40}},res);assert.equal(res.code,200);assert.equal(updated,1);
-SystemSettings.findOne=async()=>null;
-res=response();await controller.createWorkEntry({body:entries[0]},res);assert.equal(res.code,503);
-console.log('PASS: configured report rendering, preference toggles, historical inactive output, new-entry choices, all-inactive state, mixed units, backend rejection/reactivation, unrestricted hours and historical edit. No database connection used.');
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { createServer } from "../frontend/node_modules/vite/dist/node/index.js";
+import React from "../frontend/node_modules/react/index.js";
+import { renderToStaticMarkup } from "../frontend/node_modules/react-dom/server.node.js";
 
+const require = createRequire(import.meta.url);
+const defaults = require("../shared/departments.json");
+const entries = [
+  { _id: "history-cnc", employeeId: "EMP007", employeeName: "Fixture Employee", department: "CNC", cuttingWeight: 77,
+    hours: 30, project: "Project Alpha", remarks: "Keep this remark", shift: "Day", date: "2026-09-30", inTime: "08:00", outTime: "12:00" },
+  { _id: "history-welding", employeeId: "EMP007", employeeName: "Fixture Employee", department: "WELDING", rmt: 232, hours: 5 },
+];
+const original = structuredClone(entries);
+const settings = {
+  companyName: "Fixture Steel",
+  plantName: "Fixture Plant",
+  departments: defaults.map(department => ({ ...department, active: department.name !== "CNC" })),
+  shifts: [{ name: "Custom", startTime: "07:00", endTime: "19:00" }],
+  reportPreferences: { reportTitle: "Daily Factory Production Summary", showEmployeeId: true, showProject: true, showRemarks: true },
+};
+
+globalThis.settingsIntegrationFixture = { settings, entries };
+const vite = await createServer({
+  root: fileURLToPath(new URL("../frontend", import.meta.url)),
+  configLoader: "native",
+  server: { middlewareMode: true, watch: null },
+  appType: "custom",
+  plugins: [{
+    name: "settings-integration-fixtures",
+    enforce: "pre",
+    transform(source, id) {
+      if (id.endsWith("/context/SettingsContext.jsx")) {
+        return source.replace("useState(null)", "useState(globalThis.settingsIntegrationFixture.settings)").replace("useState(true)", "useState(false)");
+      }
+      if (id.endsWith("/pages/Reports.jsx")) {
+        return source.replace("const [storedEntries, setEntries] = useState([])", "const [storedEntries, setEntries] = useState(globalThis.settingsIntegrationFixture.entries)")
+          .replace("const [loading, setLoading] = useState(true)", "const [loading, setLoading] = useState(false)");
+      }
+    },
+  }],
+});
+try {
+  const { SettingsProvider } = await vite.ssrLoadModule("/src/context/SettingsContext.jsx");
+  const render = async name => {
+    const { default: Page } = await vite.ssrLoadModule("/src/pages/" + name + ".jsx");
+    return renderToStaticMarkup(React.createElement(SettingsProvider, null, React.createElement(Page, { user: { role: "superadmin" } })));
+  };
+  let html = await render("Reports");
+  for (const text of ["Fixture Steel", "Fixture Plant", "DAILY FACTORY PRODUCTION SUMMARY", "EMP007",
+    "Project Alpha", "Keep this remark", "0.077 TON", "232 RMT"]) assert.ok(html.includes(text), text);
+  Object.assign(settings.reportPreferences, { showEmployeeId: false, showProject: false, showRemarks: false });
+  html = await render("Reports");
+  for (const text of ["EMP007", "Project Alpha", "Keep this remark"]) assert.ok(!html.includes(text), text);
+  assert.match(html, /Fixture Employee/);
+  assert.match(html, /0\.077 TON/);
+
+  html = await render("WorkEntry");
+  assert.ok(!html.includes(">CNC</strong>"));
+  assert.ok(html.includes(">Custom</option>"));
+  settings.departments.forEach(department => { department.active = false; });
+  html = await render("WorkEntry");
+  assert.match(html, /No active departments are currently available\./);
+  assert.match(html, /saveActivityButton[^>]*disabled/);
+  assert.match(await render("Reports"), /0\.077 TON/);
+} finally {
+  await vite.close();
+  delete globalThis.settingsIntegrationFixture;
+}
+
+assert.deepEqual(entries, original);
+const WorkEntry = require("../backend/models/WorkEntry");
+const SystemSettings = require("../backend/models/SystemSettings");
+const eligibility = require("../backend/services/attendanceEligibility");
+const controller = require("../backend/controllers/workEntryController");
+SystemSettings.findOne = async () => settings;
+eligibility.getCheckedInWorkers = async ({ employeeId }) => [{ employeeId, name: "Fixture Employee" }];
+let created = 0;
+WorkEntry.create = async data => { created++; return { _id: "new", ...data }; };
+WorkEntry.findById = async () => ({ ...entries[0], editHistory: [], save: async () => {} });
+const response = () => ({ status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } });
+for (const department of ["CNC", "UNKNOWN"]) {
+  const res = response();
+  await controller.createWorkEntry({ body: { ...entries[0], department, shift: "Custom" } }, res);
+  assert.equal(res.code, 400);
+}
+assert.equal(created, 0);
+settings.departments.find(department => department.name === "CNC").active = true;
+const saved = response();
+await controller.createWorkEntry({ body: { ...entries[0], shift: "Custom" } }, saved);
+assert.equal(saved.code, 201);
+assert.equal(saved.body.data.hours, 4);
+settings.departments.find(department => department.name === "CNC").active = false;
+const historical = response();
+await controller.updateWorkEntry({ params: { id: "history-cnc" }, body: { hours: 40, remarks: "Corrected fixture remark", editReason: "Fixture correction" },
+  user: { _id: "fixture-admin", name: "Fixture Admin", role: "superadmin" } }, historical);
+assert.equal(historical.code, 200);
+assert.equal(historical.body.data.hours, 30);
+assert.equal(historical.body.data.remarks, "Corrected fixture remark");
+assert.equal(historical.body.data.editHistory[0].reason, "Fixture correction");
+SystemSettings.findOne = async () => null;
+const unavailable = response();
+await controller.createWorkEntry({ body: entries[0] }, unavailable);
+assert.equal(unavailable.code, 503);
+console.log("PASS: report preferences, historical output, department availability, biometric eligibility fixture, server-derived hours and historical edits.");

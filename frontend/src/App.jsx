@@ -8,6 +8,7 @@ import {
   FileText,
   Gauge,
   LayoutDashboard,
+  LockKeyhole,
   Settings as SettingsIcon,
   Users,
 } from "lucide-react";
@@ -21,15 +22,47 @@ import Attendance from "./pages/Attendance";
 import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
 import Login from "./pages/Login";
+import TechnovaHubPortal from "./pages/TechnovaHubPortal";
+import { SettingsProvider } from "./context/SettingsContext";
+import { API_URL } from "./config/api";
 
 import "./App.css";
+
+const CLIENT_ACCESS_MESSAGE = "Access to this module is restricted. Please contact TechnovaHub support.";
+const WEBSITE_ACCESS_MESSAGE = "Access to this website is restricted. Please contact TechnovaHub support.";
+
+function useClientAccess(token) {
+  const [state, setState] = useState({ loading: true, websiteActive: false, modules: {}, error: false });
+  useEffect(() => {
+    if (!token) { setState({ loading: false, websiteActive: false, modules: {}, error: true }); return; }
+    let alive = true;
+    let timer;
+    const load = async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/client-access/status`, {
+          headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !result.success) throw new Error("Access status unavailable");
+        if (alive) setState({ loading: false, websiteActive: result.data.effectiveStatus === "active", modules: result.data.modules || {}, error: false });
+      } catch {
+        if (alive) setState({ loading: false, websiteActive: false, modules: {}, error: true });
+      } finally {
+        if (alive) timer = window.setTimeout(load, 10_000);
+      }
+    };
+    load();
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [token]);
+  return state;
+}
 
 const IntelligenceDashboard = lazy(() => import("./pages/Dashboard"));
 const SmartDashboard = lazy(() => import("./features/smart-dashboard/SmartDashboard"));
 const smartPath = "/smart-dashboard";
 const isSmartPath = () => window.location.pathname.replace(/\/$/, "") === smartPath;
 
-function App() {
+function StarlitApp() {
   // =====================================================
   // LOGIN / AUTHENTICATION
   // =====================================================
@@ -81,7 +114,7 @@ function App() {
   }, [user, smartDashboardAllowed, smartRoute]);
 
   const denySmartDashboard = useCallback(() => {
-    if (!isSmartPath()) return;
+    if (localStorage.getItem("token")?.startsWith("st3a_") || !isSmartPath()) return;
     window.history.replaceState(null, "", "/");
     setSmartRoute(false);
   }, []);
@@ -113,6 +146,12 @@ function App() {
   // =====================================================
 
   const handleLogout = useCallback(() => {
+    const token = localStorage.getItem("token");
+    if (token?.startsWith("st3a_")) {
+      void fetch(`${API_URL}/api/auth/logout`, {
+        method: "POST", headers: { Authorization: "Bearer " + token }, keepalive: true,
+      }).catch(() => {});
+    }
     localStorage.removeItem("token");
     localStorage.removeItem("user");
 
@@ -120,6 +159,11 @@ function App() {
     setSelectedDepartment(null);
     setCurrentPage("overview");
   }, []);
+
+  const clientAccess = useClientAccess(localStorage.getItem("token"));
+  const moduleByPage = { "smart-dashboard": "analytics", attendance: "attendance" };
+  const pageModule = moduleByPage[visiblePage];
+  const pageAllowed = !pageModule || clientAccess.modules[pageModule] === true;
 
   // =====================================================
   // DEPARTMENT
@@ -168,6 +212,9 @@ function App() {
     return <Login onLogin={handleLogin} />;
   }
 
+  if (clientAccess.loading) return <main className="accessGate" role="status">Checking your Starlit access…</main>;
+  if (!clientAccess.websiteActive) return <main className="accessRestricted"><div><LockKeyhole size={28} /><span>STARLIT ACCESS</span><h1>Website access restricted</h1><p>{WEBSITE_ACCESS_MESSAGE}</p>{clientAccess.error && <p className="accessRestrictedHint">Access status could not be verified. Check your connection and retry.</p>}<button type="button" onClick={() => window.location.reload()}>Retry</button><button type="button" className="accessLogout" onClick={handleLogout}>Log out</button></div></main>;
+
   // =====================================================
   // MAIN APPLICATION
   // =====================================================
@@ -205,10 +252,11 @@ function App() {
                 ? "active"
                 : ""
             }`}
-            onClick={goToOverview}
+            onClick={() => goToOverview()}
           >
             <LayoutDashboard size={18} />
             <span>Overview</span>
+            {!<LockKeyhole size={14} className="navLock" />}
           </button>
 
           {/* DASHBOARD */}
@@ -222,13 +270,15 @@ function App() {
           >
             <Gauge size={18} />
             <span>Dashboard</span>
+            {!<LockKeyhole size={14} className="navLock" />}
           </button>
 
           {smartDashboardAllowed && (
-            <button type="button" className={visiblePage === "smart-dashboard" ? "navItem active" : "navItem"}
-              aria-current={visiblePage === "smart-dashboard" ? "page" : undefined} onClick={openSmartDashboard}>
+            <button type="button" className={`${visiblePage === "smart-dashboard" ? "navItem active" : "navItem"} ${!clientAccess.modules.analytics ? "navItemLocked" : ""}`}
+              aria-current={visiblePage === "smart-dashboard" ? "page" : undefined} aria-disabled={!user.managedIdentity && !clientAccess.modules.analytics} onClick={() => (user.managedIdentity || clientAccess.modules.analytics) && openSmartDashboard()}>
               <ChartNoAxesCombined size={18} aria-hidden="true" />
               <span>Smart Dashboard</span>
+              {!clientAccess.modules.analytics && <LockKeyhole size={14} className="navLock" />}
             </button>
           )}
 
@@ -239,10 +289,11 @@ function App() {
             className={`navItem ${
               visiblePage === "workEntry" ? "active" : ""
             }`}
-            onClick={openWorkEntry}
+            onClick={() => openWorkEntry()}
           >
             <ClipboardPlus size={18} />
             <span>Work Entry</span>
+            {!<LockKeyhole size={14} className="navLock" />}
           </button>
 
           {/* PRODUCTION */}
@@ -256,9 +307,10 @@ function App() {
           >
             <BarChart3 size={18} />
             <span>Production</span>
+            {!<LockKeyhole size={14} className="navLock" />}
           </button>
 
-          <button type="button" className={`navItem ${visiblePage === 'attendance' ? 'active' : ''}`} onClick={() => navigateTo('attendance')}><Users size={18} /><span>Attendance</span></button>
+          <button type="button" className={`navItem ${!clientAccess.modules.attendance ? "navItemLocked" : ""} ${visiblePage === 'attendance' ? 'active' : ''}`} aria-disabled={!user.managedIdentity && !clientAccess.modules.attendance} onClick={() => (user.managedIdentity || clientAccess.modules.attendance) && navigateTo('attendance')}><Users size={18} /><span>Attendance</span>{!clientAccess.modules.attendance && <LockKeyhole size={14} className="navLock" />}</button>
           {/* WORKERS */}
 
           <button
@@ -270,6 +322,7 @@ function App() {
           >
             <Users size={18} />
             <span>Workers</span>
+            {!<LockKeyhole size={14} className="navLock" />}
           </button>
 
           {/* REPORTS */}
@@ -283,6 +336,7 @@ function App() {
           >
             <FileText size={18} />
             <span>Reports</span>
+            {!<LockKeyhole size={14} className="navLock" />}
           </button>
         </nav>
 
@@ -446,7 +500,7 @@ function App() {
             DEPARTMENT
             ================================================= */}
 
-        {visiblePage === "smart-dashboard" && smartDashboardAllowed && (
+        {visiblePage === "smart-dashboard" && smartDashboardAllowed && clientAccess.modules.analytics && (
           <Suspense fallback={<main className="dashboardPage" role="status">Loading Smart Dashboard?</main>}>
             <SmartDashboard onSessionExpired={handleLogout} onAccessDenied={denySmartDashboard} />
           </Suspense>
@@ -480,13 +534,14 @@ function App() {
             ================================================= */}
 
         {visiblePage === "workers" && <Workers user={user} />}
-        {visiblePage === 'attendance' && <Attendance user={user} onSignInAgain={handleLogout} />}
+        {visiblePage === 'attendance' && clientAccess.modules.attendance && <Attendance user={user} onSignInAgain={handleLogout} />}
 
         {/* =================================================
             REPORTS
             ================================================= */}
 
         {visiblePage === "reports" && <Reports user={user} />}
+        {pageModule && !pageAllowed && <section className="moduleRestricted" role="status"><LockKeyhole size={26} /><h2>{pageModule === "attendance" ? "Attendance access restricted" : pageModule === "analytics" ? "Production Analytics access restricted" : "Module access restricted"}</h2><p>{CLIENT_ACCESS_MESSAGE}</p></section>}
 
         {/* =================================================
             SETTINGS
@@ -497,6 +552,12 @@ function App() {
       </div>
     </div>
   );
+}
+
+function App() {
+  const path = window.location.pathname.replace(/\/$/, "") || "/";
+  if (import.meta.env.VITE_STARLIT_PHASE3A !== "true" && (path === "/technovahub" || path.startsWith("/technovahub/"))) return <TechnovaHubPortal />;
+  return <SettingsProvider><StarlitApp /></SettingsProvider>;
 }
 
 export default App;

@@ -1,0 +1,148 @@
+.th-client-summary {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+}
+.th-client-summary p { font-size: 14px; }
+.th-client-logo {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 5px;
+  background: var(--steel-900);
+  color: var(--amber);
+  font-size: 22px;
+  font-weight: 700;
+}
+.th-client-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.th-client-status.th-status-active,
+.th-status-actions button[aria-pressed="true"] {
+  border-color: #739583;
+  background: #e9f2eb;
+  color: #245a3e;
+}
+.th-client-status:is(.th-status-suspended, .th-status-expired),
+.th-status-actions .th-suspend[aria-pressed="true"] {
+  border-color: #b98678;
+  background: #faeee9;
+  color: #873e30;
+}
+
+.th-access-control-row, .th-access-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+.th-access-control-row {
+  margin-bottom: 16px;
+  padding: 13px;
+  border: 1px solid var(--th-line);
+  border-radius: 5px;
+  background: var(--th-cream);
+}
+.th-access-control-row p, .th-access-form-footer p { font-size: 14px; }
+.th-status-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.th-status-actions button { min-height: 44px; }
+.th-portal .th-access-summary-line {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 16px;
+  padding: 12px 0;
+  border-block: 1px solid var(--th-line);
+}
+.th-permissions { margin-top: 18px; }
+.th-permissions > h2 { margin-bottom: 10px; }
+.th-module-switches {
+  border: 1px solid var(--th-line);
+  border-radius: 5px;
+  background: var(--th-cream);
+}
+.th-module-switch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px;
+}
+.th-module-switch + .th-module-switch { border-top: 1px solid var(--th-line); }
+.th-module-copy p { margin-top: 3px; font-size: 14px; }
+.th-switch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.th-switch:has(input:disabled) { cursor: default; }
+.th-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.th-switch-track {
+  display: flex;
+  align-items: center;
+  width: 42px;
+  height: 24px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #67767c;
+  transition: background 150ms ease;
+}
+.th-switch-track::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: white;
+  transition: transform 150ms ease;
+}
+.th-switch input:checked + .th-switch-track { background: #307050; }
+.th-switch input:checked + .th-switch-track::before { transform: translateX(18px); }
+.th-switch input:focus-visible + .th-switch-track { outline: 2px solid var(--th-copper-ink); outline-offset: 3px; }
+.th-switch input:disabled + .th-switch-track { opacity: .65; }
+.th-switch-state { min-width: 22px; color: var(--th-muted); font-size: 14px; }
+.th-switch input:checked ~ .th-switch-state { color: #245a3e; }
+.th-access-form-footer { margin-top: 16px; }
+.th-access-form-footer button { margin-left: auto; }
+.th-audit-list article {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--th-line);
+}
+.th-audit-main p, .th-audit-main time { color: var(--th-muted); font-size: 14px; }
+.th-audit-modules { display: flex; flex-wrap: wrap; gap: 5px; }
+
+@media (max-width: 750px) {
+  .th-audit-list article { grid-template-columns: auto minmax(0, 1fr); }
+  .th-audit-modules { grid-column: 2; }
+}
+@media (max-width: 560px) {
+  .th-portal .th-access-summary-line { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .th-client-summary, .th-module-switch { grid-template-columns: auto minmax(0, 1fr); }
+  .th-client-status, .th-module-switch .th-switch { grid-column: 2; justify-self: start; }
+  .th-module-switch { row-gap: 2px; }
+  .th-module-switch .th-card-icon { align-self: start; }
+  .th-access-form-footer button { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .th-switch-track, .th-switch-track::before { transition: none; }
+}

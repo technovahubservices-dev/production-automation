@@ -4,7 +4,7 @@ Starlit runs SecureVerify face enrollment, WebAuthn, face matching, and the dura
 
 ## Environment
 
-Set these in Starlit's `backend/.env` for localhost or in the Starlit backend service environment for deployment.
+Set these in Starlit's `backend/.env.local` for localhost or in the Starlit backend service environment for deployment.
 
 | Variable | Local development | Production |
 | --- | --- | --- |

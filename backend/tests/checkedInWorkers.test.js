@@ -1,3 +1,4 @@
+const { seedActiveClientPolicy } = require("./fixtures/activeClientPolicy");
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -21,10 +22,11 @@ test('checked-in workers and work submission use verified MongoDB attendance onl
   const env = { ...process.env };
   Object.assign(process.env, { JWT_SECRET: 'checked-in-workers-isolated-test',
     BIOMETRIC_INTEGRATION_ENABLED: 'true', BIOMETRIC_SERVICE_SECRET: crypto.randomBytes(32).toString('hex') });
-  const repl = await MongoMemoryReplSet.create({ binary: { version: '8.0.17', downloadDir: path.resolve(__dirname, '../../.test-mongodb') }, replSet: { count: 1 } });
+  const repl = await MongoMemoryReplSet.create({ binary: { version: '8.0.17', downloadDir: path.resolve(__dirname, '../../.test-mongodb') }, replSet: { count: 1, args: ['--setParameter', 'indexBuildMinAvailableDiskSpaceMB=0'] } });
   let server;
   try {
     await mongoose.connect(repl.getUri('checked_in_workers_test'));
+    await seedActiveClientPolicy();
     await Promise.all([Worker, User, WorkEntry, Settings, AttendanceSession, AttendanceEvent, AttendanceCursor].map(m => m.init()));
     const workers = await Worker.create(Array.from({ length: 10 }, (_, i) => ({ employeeId: `EMP${String(i + 1).padStart(3, '0')}`, name: `MongoDB employee ${i + 1}` })));
     const workersBefore = JSON.stringify(await Worker.find().sort({ employeeId: 1 }).lean());

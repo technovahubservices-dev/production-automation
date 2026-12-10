@@ -3,10 +3,11 @@ const Worker = require('../models/Worker');
 const AttendanceSession = require('../models/AttendanceSession');
 const { protect } = require('../middleware/authMiddleware');
 const { biometricServiceAuth } = require('../middleware/biometricServiceAuth');
+const { requireClientModule, requireClientWebsiteAccess, requireStarlitWebsiteAccess } = require('../middleware/clientAccessMiddleware');
 const { ingest, indiaDate, summarize } = require('../services/attendanceService');
 const { getCheckedInWorkers } = require('../services/attendanceEligibility');
 const router = express.Router();
-router.get('/checked-in-workers', protect, async (_req, res) => {
+router.get('/checked-in-workers', protect, requireStarlitWebsiteAccess, async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     const now = new Date();
@@ -32,14 +33,14 @@ async function lookupEmployee(req, res, allowPrefix = false) {
     res.json({ success: true, data: { workerId: String(worker._id), employeeId: worker.employeeId, name: worker.name, status: worker.status } });
   } catch { res.status(500).json({ success: false, message: 'Employee lookup failed.' }); }
 }
-router.get('/employees', protect, (req, res) => lookupEmployee(req, res, true));
-router.get('/employees/:employeeId', biometricServiceAuth, (req, res) => lookupEmployee(req, res));
-router.post('/biometric', biometricServiceAuth, async (req, res) => {
+router.get('/employees', protect, requireClientModule('attendance'), (req, res) => lookupEmployee(req, res, true));
+router.get('/employees/:employeeId', biometricServiceAuth, requireClientWebsiteAccess, (req, res) => lookupEmployee(req, res));
+router.post('/biometric', biometricServiceAuth, requireClientWebsiteAccess, async (req, res) => {
   try { res.json({ success: true, data: await ingest(req.body) }); }
   catch (error) { res.status(error.status || 503).json({ success: false, message: error.status ? error.message : 'Attendance unavailable. A MongoDB replica set is required; delivery will retry.' }); }
 });
 const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
-router.get('/', protect, async (req, res) => {
+router.get('/', protect, requireClientModule('attendance'), async (req, res) => {
   try {
     const { date, month, employeeId, status } = req.query;
     if (date && month || date !== undefined && !validDate(date) || month !== undefined && (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) ||

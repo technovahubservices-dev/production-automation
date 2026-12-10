@@ -371,7 +371,7 @@ function Settings({ user }) {
               </div>
             </div>
           </section>
-          {user?.role === "superadmin" && <PasswordManagement />}
+          {user?.role === "superadmin" && !user.managedIdentity && <PasswordManagement />}
         </div>
         <div className="settingsColumn settingsProductionColumn">
           {/* DEPARTMENTS */}

@@ -1,46 +1,104 @@
 const mongoose = require("mongoose");
-const dotenv = require("dotenv");
-const { createApp } = require('./app');
-const { startAttendanceBiometrics } = require('./services/startAttendanceBiometrics');
+const { resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { localMongoUri, readLocalDatabaseEnv } = require("./config/localDatabase");
 
-dotenv.config();
-
-// Register the Starlit models before initializing their indexes.
-require('./routes/attendanceRoutes');
-
-const PORT = process.env.PORT || 5000;
-
-mongoose
-  .connect(process.env.MONGO_URI)
-  .then(async () => {
-    if (process.env.BIOMETRIC_INTEGRATION_ENABLED === 'true') {
-      const hello = await mongoose.connection.db.admin().command({ hello: 1 });
-      if (!hello.setName && hello.msg !== 'isdbgrid') throw new Error('Attendance requires a MongoDB replica set.');
-      await Promise.all(['AttendanceSession', 'AttendanceEvent', 'AttendanceCursor'].map(name => mongoose.model(name).init()));
-    }
-    const biometrics = await startAttendanceBiometrics();
-    let analytics;
-    if (process.env.SMART_DASHBOARD_ENABLED === "true") {
-      void import("./modules/smart-dashboard/index.mjs")
-        .then(({ startSmartDashboard }) => startSmartDashboard(process.env.MONGO_URI))
-        .then(({ router }) => { analytics = router; })
-        .catch((error) => console.error("Smart Dashboard could not start:", error.name));
-    }
-    const app = createApp(process.env, biometrics?.router, (req, res, next) => {
-      if (analytics) return analytics(req, res, next);
-      res.status(503).json({ error: "Smart Dashboard is unavailable." });
+async function start() {
+  const staging = process.argv.includes("--managed-staging");
+  if (process.env.TECHNOVAHUB_DEPLOYMENT_ENV === "staging" && !staging) throw new Error("Use --managed-staging for the staging deployment.");
+  const phase3b = process.argv.includes("--phase3b");
+  const phase3a = phase3b || process.argv.includes("--phase3a");
+  if (staging && (phase3a || process.argv.includes("--local"))) throw new Error("Select only one Starlit startup mode.");
+  if (staging) {
+    const { managedStagingConfig } = require("./config/managedStaging");
+    const config = managedStagingConfig(process.env);
+    const { createApp } = require("./app");
+    const { createManagedGateway } = require("./services/managedAttendanceGateway");
+    await mongoose.connect(config.mongoUri, { tls: true, serverSelectionTimeoutMS: 5000 });
+    const app = createApp(process.env, null, null, createManagedGateway(process.env));
+    const server = await new Promise((ready, reject) => {
+      const listener = app.listen(config.port, "0.0.0.0", () => ready(listener));
+      listener.once("error", reject);
     });
-    console.log("MongoDB connected successfully");
-
-    app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
+    const stop = () => {
+      process.off("SIGTERM", stop);
+      process.off("SIGINT", stop);
+      const deadline = setTimeout(() => server.closeAllConnections(), 10_000);
+      deadline.unref();
+      server.close(() => {
+        clearTimeout(deadline);
+        void mongoose.disconnect().catch(error => { console.error("Starlit shutdown failed:", error.name); process.exitCode = 1; });
+      });
+    };
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+    console.log("Starlit staging gateway listening.");
+    return;
+  }
+  if (phase3a && process.env.NODE_ENV === "production") throw new Error("Phase 3A is local only.");
+  const local = process.env.NODE_ENV !== "production" || process.argv.includes("--local");
+  const phase3aDb = phase3a ? require("./config/phase3aDatabase").phase3aDatabaseOptions(process.env) : null;
+  if (phase3a) {
+    Object.assign(process.env, {
+      NODE_ENV: "development",
+      PORT: "5000",
+      MONGO_URI: phase3aDb.uri,
+      BIOMETRIC_INTEGRATION_ENABLED: "false",
+      SMART_DASHBOARD_ENABLED: "false",
+      TECHNOVAHUB_PHASE3B: String(phase3b),
     });
-  })
-  .catch(async (error) => {
-    console.log(
-      "MongoDB connection failed:",
-      error.message
-    );
-    await mongoose.disconnect();
-    process.exitCode = 1;
+  } else if (local) {
+    const env = readLocalDatabaseEnv();
+    Object.assign(process.env, env, {
+      NODE_ENV: "development",
+      PORT: env.PORT || "5000",
+      BIOMETRIC_INTEGRATION_ENABLED: env.BIOMETRIC_INTEGRATION_ENABLED || "false",
+      SMART_DASHBOARD_ENABLED: env.SMART_DASHBOARD_ENABLED || "false",
+    });
+    if (process.env.BIOMETRIC_INTEGRATION_ENABLED === "true") {
+      process.env.BIOMETRIC_MONGO_URI = localMongoUri(env.BIOMETRIC_MONGO_URI, "biometric_verification_local");
+    }
+  }
+
+  const { createApp } = require('./app');
+  const { startAttendanceBiometrics } = require('./services/startAttendanceBiometrics');
+  // Register the Starlit models before initializing their indexes.
+  if (!phase3a) require('./routes/attendanceRoutes');
+
+  const PORT = process.env.PORT || 5000;
+  const managedGateway = phase3a ? require("./services/managedAttendanceGateway").createManagedGateway(process.env) : null;
+  await mongoose.connect(process.env.MONGO_URI, phase3aDb?.options);
+
+  if (process.env.BIOMETRIC_INTEGRATION_ENABLED === 'true') {
+    const hello = await mongoose.connection.db.admin().command({ hello: 1 });
+    if (!hello.setName && hello.msg !== 'isdbgrid') throw new Error('Attendance requires a MongoDB replica set.');
+    await Promise.all(['AttendanceSession', 'AttendanceEvent', 'AttendanceCursor'].map(name => mongoose.model(name).init()));
+  }
+  const biometrics = await startAttendanceBiometrics();
+  let analytics;
+  const privateLegacyModule = process.env.SMART_DASHBOARD_LEGACY_MODULE;
+  if (!phase3a && process.env.SMART_DASHBOARD_ENABLED === "true" && privateLegacyModule) {
+    void import(pathToFileURL(resolve(privateLegacyModule)).href)
+      .then(({ startSmartDashboard }) => startSmartDashboard(process.env.MONGO_URI))
+      .then(({ router }) => { analytics = router; })
+      .catch((error) => console.error("Smart Dashboard could not start:", error.name));
+  }
+  const app = createApp(process.env, biometrics?.router, (req, res, next) => {
+    if (analytics) return analytics(req, res, next);
+    res.status(503).json({ error: "Smart Dashboard is unavailable." });
+  }, managedGateway);
+  if (local) app.locals.localDatabase = mongoose.connection.name;
+  console.log(`MongoDB connected to ${mongoose.connection.name}${local ? " (local)" : ""}`);
+
+  app.listen(PORT, ...(phase3a ? ["127.0.0.1"] : []), () => {
+    console.log(`Server running on port ${PORT}`);
   });
+}
+
+start().catch(async (error) => {
+  const staging = process.argv.includes("--managed-staging");
+  const configError = /^Invalid staging configuration: [A-Za-z0-9_ ]+$/.test(error.message);
+  console.error("Backend startup failed:", staging && !configError ? error.name : error.message);
+  await mongoose.disconnect();
+  process.exitCode = 1;
+});

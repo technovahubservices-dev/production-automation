@@ -17,7 +17,7 @@ test("weights become TON while welding remains separate RMT", () => {
   assert.equal(formatProduction(totals.departments.PTW), "0.034 TON");
   assert.equal(formatProduction(totals.departments.SETTING), "0.088 TON");
   assert.equal(formatProduction(totals.departments.WELDING), "232 RMT");
-  assert.equal(formatProduction(totals.departments.CLEANING), "?");
+  assert.equal(formatProduction(totals.departments.CLEANING), "-");
   assert.equal(entries[0].cuttingWeight, 77);
 });
 

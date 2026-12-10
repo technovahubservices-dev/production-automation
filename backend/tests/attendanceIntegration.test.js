@@ -1,3 +1,4 @@
+const { seedActiveClientPolicy } = require("./fixtures/activeClientPolicy");
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -62,10 +63,11 @@ test('isolated replica-set integration: signed attendance, real WebAuthn, report
   const previous = { ...process.env };
   const secret = crypto.randomBytes(32).toString('hex');
   Object.assign(process.env, { BIOMETRIC_SERVICE_SECRET: secret, BIOMETRIC_INTEGRATION_ENABLED: 'true', STARLIT_INTEGRATION_ENABLED: 'true', ADMIN_ENROLL_KEY: crypto.randomBytes(32).toString('hex'), DEMO_MODE: 'false', ORIGIN: 'http://localhost:5174', RP_ID: 'localhost', JWT_SECRET: 'isolated-attendance-test-secret' });
-  const repl = await MongoMemoryReplSet.create({ binary: { version: '8.0.17', downloadDir: path.resolve(__dirname, '../../.test-mongodb') }, replSet: { count: 1 }, instanceOpts: [{ ip: '127.0.0.1' }] });
+  const repl = await MongoMemoryReplSet.create({ binary: { version: '8.0.17', downloadDir: path.resolve(__dirname, '../../.test-mongodb') }, replSet: { count: 1, args: ['--setParameter', 'indexBuildMinAvailableDiskSpaceMB=0'] }, instanceOpts: [{ ip: '127.0.0.1' }] });
   let starlitServer, bioServer, bioMongoose, native;
   try {
     await mongoose.connect(repl.getUri('starlit_test'));
+    await seedActiveClientPolicy();
     await Promise.all([Worker, User, WorkEntry, AttendanceSession, AttendanceEvent, AttendanceCursor].map(model => model.init()));
     const nativeEnv = { BIOMETRIC_INTEGRATION_ENABLED: 'true', BIOMETRIC_MONGO_URI: repl.getUri('starlit_biometrics_test'),
       BIOMETRIC_PILOT_ENABLED: 'true', BIOMETRIC_PILOT_MONGO_URI: 'mongodb://127.0.0.1:1/retired' };

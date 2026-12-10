@@ -1,0 +1,14 @@
+{
+	"folders": [
+		{
+			"path": "../../../.."
+		},
+		{
+			"path": "../../../../../biometric"
+		},
+		{
+			"path": "../../../../../production-analytics"
+		}
+	],
+	"settings": {}
+}
