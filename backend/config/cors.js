@@ -2,6 +2,7 @@ const productionOrigins = [
   'https://technovahub.in',
   'https://www.technovahub.in',
   'https://frontend-seven-silk-lcv373ygdo.vercel.app',
+  'https://technovahub-portal-staging.vercel.app',
 ];
 
 function corsOptions(env = process.env, managed = false, stagingOrigin) {
