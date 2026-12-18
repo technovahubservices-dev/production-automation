@@ -2,7 +2,7 @@ const jwt = require("jsonwebtoken");
 const { createHash, randomBytes, timingSafeEqual } = require("node:crypto");
 const { effectiveStatus } = require("./clientAccess");
 
-function controlPolicy({ collection, now = Date.now, issuer, key, pull }) {
+function controlPolicy({ collection, now = Date.now, issuer, key, audience = "starlit-production", pull }) {
   if (!collection || !/^https:\/\//.test(issuer || "") || !/^[a-f0-9]{64}$/.test(key || "") || typeof pull !== "function") {
     throw new TypeError("A policy store, HTTPS issuer, exchange key and pull function are required.");
   }
@@ -12,7 +12,7 @@ function controlPolicy({ collection, now = Date.now, issuer, key, pull }) {
     const reply = await pull(nonce);
     let claims;
     try {
-      claims = jwt.verify(reply?.token, key, { algorithms: ["HS256"], issuer, audience: "starlit-production", clockTimestamp: Math.floor(now() / 1000), maxAge: 30 });
+      claims = jwt.verify(reply?.token, key, { algorithms: ["HS256"], issuer, audience, clockTimestamp: Math.floor(now() / 1000), maxAge: 30 });
     } catch { throw new Error("Signed website policy is invalid or expired."); }
     const actual = createHash("sha256").update(String(claims.nonce || "")).digest();
     const expected = createHash("sha256").update(nonce).digest();
@@ -33,7 +33,7 @@ function controlPolicy({ collection, now = Date.now, issuer, key, pull }) {
     let authenticated = false;
     if (record?.token) {
       try {
-        const claims = jwt.verify(record.token, key, { algorithms: ["HS256"], issuer, audience: "starlit-production", clockTimestamp: Math.floor(time / 1000) });
+        const claims = jwt.verify(record.token, key, { algorithms: ["HS256"], issuer, audience, clockTimestamp: Math.floor(time / 1000) });
         authenticated = claims.policy?.revision === record.revision && claims.policy?.status === record.status;
       } catch { authenticated = false; }
     }

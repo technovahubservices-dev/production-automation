@@ -6,8 +6,11 @@ const expectedDatabase = "test";
 
 function validate(env) {
   if (env.NODE_ENV !== "production" || env.TECHNOVAHUB_DEPLOYMENT_ENV !== "production" ||
-      env.TECHNOVAHUB_DUMMY_WEBSITE_POLICY_RELEASE !== "true") {
-    throw new Error("The explicit dummy-data website-policy release is required.");
+      env.TECHNOVAHUB_WEBSITE_ACCESS_DEMO !== "true" || env.STARLIT_POLICY_MODE !== "managed" ||
+      env.STARLIT_ATTENDANCE_MODE !== "legacy" || env.STARLIT_ANALYTICS_MODE !== "legacy" ||
+      !/^[a-f0-9]{64}$/.test(env.TECHNOVAHUB_WEBSITE_POLICY_DEMO_KEY || "") ||
+      !/^[a-f0-9]{64}$/.test(env.TECHNOVAHUB_WEBSITE_POLICY_DEMO_AUTH || "")) {
+    throw new Error("The explicitly configured temporary website-access demo is required.");
   }
   let uri;
   try { uri = new URL(env.MONGO_URI); } catch { throw new Error("Invalid Starlit MongoDB URI."); }
@@ -25,7 +28,7 @@ function validate(env) {
 }
 
 async function rotate(env = process.env) {
-  let phase = "validate the explicit dummy-data target";
+  let phase = "validate the temporary website-access demo target";
   let session;
   try {
     const config = validate(env);

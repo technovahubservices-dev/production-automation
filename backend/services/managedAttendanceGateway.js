@@ -29,7 +29,7 @@ function createManagedGateway(env, fetchRequest = fetch) {
     throw new Error("Configure the local Phase 3A Managed API URL, Starlit client ID and gateway secret.");
   }
   const issuer = staging || production ? env.TECHNOVAHUB_IDENTITY_BASE_URL : "http://127.0.0.1:5002/api/technovahub/identity";
-  const exchange = production ? { key: env.STARLIT_EXCHANGE_KEY,
+  const exchange = production ? { key: production.policySigningKey,
     audience: production.issuerOrigin + "/api/technovahub/gateway/starlit/exchange" } : null;
   const sessions = new Map();
   let workload;
@@ -184,9 +184,11 @@ function createManagedGateway(env, fetchRequest = fetch) {
   async function access(req) {
     if (production?.policy === "managed") {
       const { controlPolicy } = require("./controlPolicy");
-      resolveManagedPolicy ??= controlPolicy({ collection: User.db.db.collection("controlpolicies"), issuer: issuer + "/starlit/policy", key: exchange.key,
+      resolveManagedPolicy ??= controlPolicy({ collection: User.db.db.collection("controlpolicies"), issuer: issuer + "/starlit/policy",
+        key: production.policySigningKey, audience: production.websiteAccessDemo ? "starlit-website-access-demo" : "starlit-production",
         async pull(nonce) {
-          const reply = await request(issuer + "/starlit/policy", json({ nonce }, gatewaySecret));
+          const token = production.websiteAccessDemo ? production.policyRequestSecret : gatewaySecret;
+          const reply = await request(issuer + "/starlit/policy", json({ nonce }, token));
           if (!reply.ok) throw unavailable();
           return reply.json();
         } });
