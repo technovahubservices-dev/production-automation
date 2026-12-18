@@ -8,6 +8,9 @@ async function start() {
   if (process.env.TECHNOVAHUB_DEPLOYMENT_ENV === "staging" && !staging) throw new Error("Use --managed-staging for the staging deployment.");
   const phase3b = process.argv.includes("--phase3b");
   const phase3a = phase3b || process.argv.includes("--phase3a");
+  const managedProduction = process.env.NODE_ENV === "production" && process.env.TECHNOVAHUB_DEPLOYMENT_ENV === "production" &&
+    Boolean(process.env.STARLIT_ATTENDANCE_MODE || process.env.STARLIT_ANALYTICS_MODE || process.env.STARLIT_POLICY_MODE);
+  const productionConfig = managedProduction ? require("./config/production").productionConfig(process.env) : null;
   if (staging && (phase3a || process.argv.includes("--local"))) throw new Error("Select only one Starlit startup mode.");
   if (staging) {
     const { managedStagingConfig } = require("./config/managedStaging");
@@ -66,7 +69,7 @@ async function start() {
   if (!phase3a) require('./routes/attendanceRoutes');
 
   const PORT = process.env.PORT || 5000;
-  const managedGateway = phase3a ? require("./services/managedAttendanceGateway").createManagedGateway(process.env) : null;
+  const managedGateway = phase3a || managedProduction ? require("./services/managedAttendanceGateway").createManagedGateway(process.env) : null;
   await mongoose.connect(process.env.MONGO_URI, phase3aDb?.options);
 
   if (process.env.BIOMETRIC_INTEGRATION_ENABLED === 'true') {
@@ -74,10 +77,10 @@ async function start() {
     if (!hello.setName && hello.msg !== 'isdbgrid') throw new Error('Attendance requires a MongoDB replica set.');
     await Promise.all(['AttendanceSession', 'AttendanceEvent', 'AttendanceCursor'].map(name => mongoose.model(name).init()));
   }
-  const biometrics = await startAttendanceBiometrics();
+  const biometrics = managedProduction && productionConfig.modes.attendance === "managed" ? null : await startAttendanceBiometrics();
   let analytics;
   const privateLegacyModule = process.env.SMART_DASHBOARD_LEGACY_MODULE;
-  if (!phase3a && process.env.SMART_DASHBOARD_ENABLED === "true" && privateLegacyModule) {
+  if (!phase3a && (!managedProduction || productionConfig.modes.analytics === "legacy") && process.env.SMART_DASHBOARD_ENABLED === "true" && privateLegacyModule) {
     void import(pathToFileURL(resolve(privateLegacyModule)).href)
       .then(({ startSmartDashboard }) => startSmartDashboard(process.env.MONGO_URI))
       .then(({ router }) => { analytics = router; })

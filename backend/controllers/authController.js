@@ -8,6 +8,7 @@ const generateToken = (user) => {
     {
       id: user._id,
       role: user.role,
+      version: user.sessionVersion || 0,
     },
     process.env.JWT_SECRET,
     {

@@ -33,6 +33,7 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    sessionVersion: { type: Number, default: 0, min: 0 },
   },
   {
     timestamps: true,
@@ -41,6 +42,7 @@ const userSchema = new mongoose.Schema(
 
 // Hash password before saving
 userSchema.pre("save", async function () {
+  if (!this.isNew && this.isModified("password")) this.sessionVersion = (this.sessionVersion || 0) + 1;
   if (!this.isModified("password")) {
     return;
   }

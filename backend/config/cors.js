@@ -5,7 +5,7 @@ const productionOrigins = [
 ];
 
 function corsOptions(env = process.env, managed = false, stagingOrigin) {
-  const origins = managed ? [stagingOrigin || 'http://localhost:5173'] : env.NODE_ENV === 'production' ? productionOrigins :
+  const origins = managed && stagingOrigin ? [stagingOrigin] : env.NODE_ENV === 'production' ? productionOrigins : managed ? ['http://localhost:5173'] :
     [...productionOrigins, 'http://localhost:5173', 'http://localhost:5174'];
   return {
     origin(origin, callback) {

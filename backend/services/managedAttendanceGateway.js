@@ -1,7 +1,8 @@
 const { Readable } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const express = require("express");
-const { createHash, randomBytes } = require("node:crypto");
+const { createHash, randomBytes, randomUUID } = require("node:crypto");
+const jwt = require("jsonwebtoken");
 const { rateLimit } = require("express-rate-limit");
 const User = require("../models/User");
 const Worker = require("../models/Worker");
@@ -21,15 +22,19 @@ const authenticationRequired = res => res.status(401).json({
 function createManagedGateway(env, fetchRequest = fetch) {
   const { TECHNOVAHUB_API_BASE_URL: base, TECHNOVAHUB_CLIENT_ID: clientId,
     TECHNOVAHUB_STARLIT_GATEWAY_SECRET: gatewaySecret } = env;
-  const staging = env.NODE_ENV === "production" ? require("../config/managedStaging").managedStagingConfig(env) : null;
-  if (!staging && (base !== "http://127.0.0.1:5003/api/v1" ||
+  const production = env.TECHNOVAHUB_DEPLOYMENT_ENV === "production" ? require("../config/production").productionConfig(env) : null;
+  const staging = env.NODE_ENV === "production" && !production ? require("../config/managedStaging").managedStagingConfig(env) : null;
+  if (!staging && !production && (base !== "http://127.0.0.1:5003/api/v1" ||
       clientId !== "starlit" || !/^[a-f0-9]{64}$/.test(gatewaySecret || ""))) {
     throw new Error("Configure the local Phase 3A Managed API URL, Starlit client ID and gateway secret.");
   }
-  const issuer = staging ? env.TECHNOVAHUB_IDENTITY_BASE_URL : "http://127.0.0.1:5002/api/technovahub/identity";
+  const issuer = staging || production ? env.TECHNOVAHUB_IDENTITY_BASE_URL : "http://127.0.0.1:5002/api/technovahub/identity";
+  const exchange = production ? { key: env.STARLIT_EXCHANGE_KEY,
+    audience: production.issuerOrigin + "/api/technovahub/gateway/starlit/exchange" } : null;
   const sessions = new Map();
   let workload;
   let renewal;
+  let resolveManagedPolicy;
 
   async function request(url, options, { signal, timeout = 7000 } = {}) {
     try {
@@ -60,8 +65,21 @@ function createManagedGateway(env, fetchRequest = fetch) {
   async function managedRequest(req, path, options, transport) {
     const token = await credential();
     options.headers.Authorization = "Bearer " + token;
-    options.headers["X-User-Authorization"] = "Bearer " + req.managedSession.assertion;
-    const reply = await request(base + path, options, transport);
+    if (production) {
+      const legacy = req.legacyClaims;
+      const proof = jwt.sign({ sub: String(req.user._id), sid: hash(req.legacyToken), jti: randomUUID().replaceAll("-", ""),
+        role: req.user.role, localIat: legacy.iat, localExp: legacy.exp, version: req.user.sessionVersion ?? 0 }, exchange.key,
+      { issuer: "starlit-production", audience: exchange.audience, algorithm: "HS256", expiresIn: 20 });
+      const exchanged = await request(issuer + "/starlit/exchange", json({ proof }, gatewaySecret));
+      if (!exchanged.ok) throw Object.assign(new Error("The linked Starlit account is not authorized."), { status: exchanged.status });
+      options.headers["X-User-Authorization"] = "Bearer " + (await exchanged.json()).token;
+    } else options.headers["X-User-Authorization"] = "Bearer " + req.managedSession.assertion;
+    let reply;
+    try { reply = await request(base + path, options, transport); }
+    catch (error) {
+      if (options.method && options.method !== "GET") throw error;
+      reply = await request(base + path, options, transport);
+    }
     if (reply.status === 401 && workload?.secret === token) {
       const failure = await reply.clone().json().catch(() => ({}));
       if (["expired_credentials", "revoked_credentials", "invalid_credentials", "credential_no_longer_active"].includes(failure?.code)) {
@@ -76,9 +94,11 @@ function createManagedGateway(env, fetchRequest = fetch) {
 
   const handle = handler => async (req, res) => {
     try { return await handler(req, res); }
-    catch {
+    catch (error) {
       if (res.destroyed) return;
       if (res.headersSent) return res.destroy();
+      if (error.status === 403) return res.status(403).json({ success: false, code: "CLIENT_ACCESS_RESTRICTED", message: "The linked account is not authorized for this client." });
+      if (error.status === 401) return authenticationRequired(res);
       return res.status(503).json({ success: false, message: unavailable().message, error: unavailable().message });
     }
   };
@@ -121,6 +141,19 @@ function createManagedGateway(env, fetchRequest = fetch) {
 
   async function protect(req, res, next) {
     try {
+      if (production) {
+        const raw = /^Bearer (.+)$/.exec(req.get("Authorization") || "")?.[1];
+        if (!raw) return authenticationRequired(res);
+        const claims = jwt.verify(raw, env.JWT_SECRET, { algorithms: ["HS256"] });
+        const user = await User.findById(claims.id).select("-password");
+        if (!user || !user.active || user.role !== claims.role || (claims.version ?? 0) !== (user.sessionVersion ?? 0)) return authenticationRequired(res);
+        const revoked = await User.db.db.collection("starlitrevocations").findOne({ _id: hash(raw), expiresAt: { $gt: new Date() } });
+        if (revoked) return authenticationRequired(res);
+        req.user = user;
+        req.legacyToken = raw;
+        req.legacyClaims = claims;
+        return next();
+      }
       const key = sessionKey(req);
       const session = sessions.get(key);
       if (!session || session.expiresAt <= Date.now()) {
@@ -149,6 +182,17 @@ function createManagedGateway(env, fetchRequest = fetch) {
   });
 
   async function access(req) {
+    if (production?.policy === "managed") {
+      const { controlPolicy } = require("./controlPolicy");
+      resolveManagedPolicy ??= controlPolicy({ collection: User.db.db.collection("controlpolicies"), issuer: issuer + "/starlit/policy", key: exchange.key,
+        async pull(nonce) {
+          const reply = await request(issuer + "/starlit/policy", json({ nonce }, gatewaySecret));
+          if (!reply.ok) throw unavailable();
+          return reply.json();
+        } });
+      return resolveManagedPolicy();
+    }
+    if (production) return require("./clientAccess").getClientAccess();
     const reply = await managed(req, "/starlit/access");
     if (reply.status === 401) throw Object.assign(new Error("Sign in again to continue."), { status: 401 });
     if (!reply.ok) throw unavailable();
@@ -245,9 +289,34 @@ function createManagedGateway(env, fetchRequest = fetch) {
     }
   });
 
-  const analyticsRouter = staging || env.TECHNOVAHUB_PHASE3B === "true" ? express.Router() : null;
+  const analyticsRouter = staging || production?.modes.analytics === "managed" || env.TECHNOVAHUB_PHASE3B === "true" ? express.Router() : null;
   analyticsRouter?.use(protect, forwardAnalytics);
   const attendanceRouter = express.Router();
+  const secureVerifyRouter = express.Router();
+  if (production) {
+    const Worker = require("../models/Worker");
+    const { biometricServiceAuth } = require("../middleware/biometricServiceAuth");
+    const { requireClientWebsiteAccess } = require("../middleware/clientAccessMiddleware");
+    secureVerifyRouter.get("/employees/:employeeId", biometricServiceAuth, requireClientWebsiteAccess, async (req, res) => {
+      try {
+        const employeeId = req.params.employeeId.trim().toUpperCase();
+        const worker = await Worker.findOne({ employeeId, status: "Active" }).select("employeeId name status").lean();
+        if (!worker) return res.status(404).json({ success: false, message: "Active Starlit employee not found." });
+        res.set("Cache-Control", "no-store").json({ success: true, data: { workerId: String(worker._id), employeeId: worker.employeeId, name: worker.name, status: worker.status } });
+      } catch { res.status(503).json({ success: false, message: "Employee lookup failed." }); }
+    });
+    if (production.modes.attendance === "managed") secureVerifyRouter.post("/biometric", biometricServiceAuth, requireClientWebsiteAccess, async (req, res) => {
+      try {
+        const proof = jwt.sign({ event: req.body, jti: randomUUID().replaceAll("-", "") }, exchange.key,
+          { issuer: "starlit-production", audience: exchange.audience.replace(/exchange$/, "delivery"), algorithm: "HS256", expiresIn: 20 });
+        const reply = await request(issuer + "/starlit/delivery", json({ proof }, gatewaySecret));
+        if (reply.status === 409) return res.status(409).json({ success: false, code: "DELIVERY_REPLAY", message: "This signed request was already delivered." });
+        if (!reply.ok) return res.status(reply.status === 403 ? 403 : 503).json({ success: false, message: "Attendance delivery is unavailable. Retry this event." });
+        const result = await reply.json();
+        res.json({ success: true, data: result.data });
+      } catch { res.status(503).json({ success: false, message: "Attendance delivery is unavailable. Retry this event." }); }
+    });
+  }
   attendanceRouter.use(protect, forwardAttendance);
   const authRouter = express.Router();
   authRouter.post("/login", rateLimit({ windowMs: 15 * 60_000, limit: 10 }), login);
@@ -261,7 +330,9 @@ function createManagedGateway(env, fetchRequest = fetch) {
       return res.status(503).json({ success: false, message: unavailable().message });
     }
   });
-  return { attendanceRouter, analyticsRouter, authRouter, protect, access, checkedInWorkers, stagingOrigin: staging?.browserOrigin };
+  return { attendanceRouter, secureVerifyRouter, analyticsRouter, authRouter, protect, access, checkedInWorkers,
+    production, modes: production?.modes, replayCollection: production ? () => User.db.db.collection("biometricservicereplays") : null,
+    stagingOrigin: staging?.browserOrigin };
 }
 
 module.exports = { createManagedGateway };

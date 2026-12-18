@@ -32,9 +32,9 @@ const CLIENT_ACCESS_MESSAGE = "Access to this module is restricted. Please conta
 const WEBSITE_ACCESS_MESSAGE = "Access to this website is restricted. Please contact TechnovaHub support.";
 
 function useClientAccess(token) {
-  const [state, setState] = useState({ loading: true, websiteActive: false, modules: {}, error: false });
+  const [state, setState] = useState({ loading: true, websiteActive: false, modules: {}, error: false, retrying: false });
   useEffect(() => {
-    if (!token) { setState({ loading: false, websiteActive: false, modules: {}, error: true }); return; }
+    if (!token) { setState({ loading: false, websiteActive: false, modules: {}, error: true, retrying: false }); return; }
     let alive = true;
     let timer;
     const load = async () => {
@@ -44,9 +44,9 @@ function useClientAccess(token) {
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok || !result.success) throw new Error("Access status unavailable");
-        if (alive) setState({ loading: false, websiteActive: result.data.effectiveStatus === "active", modules: result.data.modules || {}, error: false });
+        if (alive) setState({ loading: false, websiteActive: result.data.effectiveStatus === "active", modules: result.data.modules || {}, error: false, retrying: false });
       } catch {
-        if (alive) setState({ loading: false, websiteActive: false, modules: {}, error: true });
+        if (alive) setState(previous => ({ ...previous, loading: false, error: true, retrying: true }));
       } finally {
         if (alive) timer = window.setTimeout(load, 10_000);
       }
@@ -213,7 +213,8 @@ function StarlitApp() {
   }
 
   if (clientAccess.loading) return <main className="accessGate" role="status">Checking your Starlit access…</main>;
-  if (!clientAccess.websiteActive) return <main className="accessRestricted"><div><LockKeyhole size={28} /><span>STARLIT ACCESS</span><h1>Website access restricted</h1><p>{WEBSITE_ACCESS_MESSAGE}</p>{clientAccess.error && <p className="accessRestrictedHint">Access status could not be verified. Check your connection and retry.</p>}<button type="button" onClick={() => window.location.reload()}>Retry</button><button type="button" className="accessLogout" onClick={handleLogout}>Log out</button></div></main>;
+  if (!clientAccess.websiteActive && clientAccess.retrying) return <main className="accessGate" role="status"><LockKeyhole size={22} /> Checking your Starlit access. Retrying automatically… <button type="button" onClick={() => window.location.reload()}>Retry now</button></main>;
+  if (!clientAccess.websiteActive) return <main className="accessRestricted"><div><LockKeyhole size={28} /><span>STARLIT ACCESS</span><h1>Website access restricted</h1><p>{WEBSITE_ACCESS_MESSAGE}</p><button type="button" onClick={() => window.location.reload()}>Retry</button><button type="button" className="accessLogout" onClick={handleLogout}>Log out</button></div></main>;
 
   // =====================================================
   // MAIN APPLICATION
