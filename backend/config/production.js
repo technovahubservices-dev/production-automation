@@ -20,14 +20,20 @@ function productionConfig(env = process.env) {
       env.BIOMETRIC_MONGO_URI === undefined || !env.BIOMETRIC_SERVICE_SECRET || env.BIOMETRIC_SERVICE_SECRET.length < 32) invalid("legacy biometric compatibility");
   const host = env.PRODUCTION_ATLAS_HOST;
   const database = env.PRODUCTION_STARLIT_DB;
+  const biometricHost = env.PRODUCTION_BIOMETRIC_ATLAS_HOST;
+  const biometricDatabase = env.PRODUCTION_BIOMETRIC_DB;
   if (!/^[a-z0-9-]+\.[a-z0-9]+\.mongodb\.net$/i.test(host || "") || /staging|cluster0\.i8hhtia/i.test(host) ||
       !/^[A-Za-z0-9_-]{1,63}$/.test(database || "") || /staging|^technovahub_/i.test(database)) invalid("Starlit database allowlist");
+  if (!/^[a-z0-9-]+\.[a-z0-9]+\.mongodb\.net$/i.test(biometricHost || "") || /staging|cluster0\.i8hhtia/i.test(biometricHost) ||
+      !/^[A-Za-z0-9_-]{1,63}$/.test(biometricDatabase || "") || /staging|^technovahub_/i.test(biometricDatabase) ||
+      (biometricHost === host && biometricDatabase === database)) invalid("biometric database allowlist");
   const mongoKeys = websiteAccessDemo ? ["MONGO_URI", "BIOMETRIC_MONGO_URI"] : ["MONGO_URI", "STARLIT_LINK_MONGO_URI", "BIOMETRIC_MONGO_URI"];
   for (const key of mongoKeys) {
     let uri;
     try { uri = new URL(env[key]); } catch { invalid(key); }
-    if (uri.protocol !== "mongodb+srv:" || uri.host !== host || !uri.username || !uri.password || uri.hash ||
-        uri.pathname !== "/" + (key === "BIOMETRIC_MONGO_URI" ? env.PRODUCTION_BIOMETRIC_DB : database)) invalid(key);
+    const biometric = key === "BIOMETRIC_MONGO_URI";
+    if (uri.protocol !== "mongodb+srv:" || uri.host !== (biometric ? biometricHost : host) || !uri.username || !uri.password || uri.hash ||
+        uri.pathname !== "/" + (biometric ? biometricDatabase : database)) invalid(key);
   }
   const managedOrigin = env.TECHNOVAHUB_MANAGED_ORIGIN ?? env.TECHNOVAHUB_IDENTITY_ISSUER;
   const issuerOrigin = env.TECHNOVAHUB_ISSUER_ORIGIN ?? env.TECHNOVAHUB_IDENTITY_ISSUER;
@@ -59,7 +65,8 @@ function productionConfig(env = process.env) {
   if (!websiteAccessDemo) policySigningKey = env.STARLIT_EXCHANGE_KEY;
   return { managed: attendance === "managed" || analytics === "managed", policy, websiteAccessDemo, policySigningKey, policyRequestSecret,
     modes: { attendance, analytics }, rpID, origins: [origins], managedOrigin, issuerOrigin,
-    port: Number(env.PORT), productionHost: host, starlitDatabase: database };
+    port: Number(env.PORT), productionHost: host, starlitDatabase: database,
+    biometricHost, biometricDatabase };
 }
 
 module.exports = { productionConfig };
