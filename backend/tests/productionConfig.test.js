@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { productionConfig } = require("../config/production");
 
 const starlitHost = "cluster0.jbvfpxd.mongodb.net";
-const biometricHost = "cluster0.biometric.mongodb.net";
+const biometricHost = "cluster0.7r4bv7g.mongodb.net";
 const uri = (host, database) => `mongodb+srv://demo-user:demo-password@${host}/${database}?retryWrites=true&w=majority`;
 const demoEnvironment = () => ({
   NODE_ENV: "production",
@@ -42,6 +42,19 @@ test("website access demo accepts separate Starlit and biometric Atlas hosts", (
   assert.equal(config.productionHost, starlitHost);
   assert.equal(config.biometricHost, biometricHost);
   assert.equal(config.starlitDatabase, "test");
+  assert.equal(config.biometricDatabase, "test");
+  assert.deepEqual(config.modes, { attendance: "legacy", analytics: "legacy" });
+  assert.equal(config.policy, "managed");
+});
+
+test("complete production demo configuration accepts the supplied Atlas hosts and test databases", () => {
+  const env = demoEnvironment();
+  env.PRODUCTION_BIOMETRIC_DB = "test";
+  env.BIOMETRIC_MONGO_URI = uri(biometricHost, "test");
+  const config = productionConfig(env);
+  assert.equal(config.productionHost, "cluster0.jbvfpxd.mongodb.net");
+  assert.equal(config.starlitDatabase, "test");
+  assert.equal(config.biometricHost, "cluster0.7r4bv7g.mongodb.net");
   assert.equal(config.biometricDatabase, "test");
   assert.deepEqual(config.modes, { attendance: "legacy", analytics: "legacy" });
   assert.equal(config.policy, "managed");
