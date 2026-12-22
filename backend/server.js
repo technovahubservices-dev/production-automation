@@ -1,6 +1,4 @@
 const mongoose = require("mongoose");
-const { resolve } = require("node:path");
-const { pathToFileURL } = require("node:url");
 const { localMongoUri, readLocalDatabaseEnv } = require("./config/localDatabase");
 
 async function start() {
@@ -79,23 +77,79 @@ async function start() {
   }
   const biometrics = managedProduction && productionConfig.modes.attendance === "managed" ? null : await startAttendanceBiometrics();
   let analytics;
-  const privateLegacyModule = process.env.SMART_DASHBOARD_LEGACY_MODULE;
-  if (!phase3a && (!managedProduction || productionConfig.modes.analytics === "legacy") && process.env.SMART_DASHBOARD_ENABLED === "true" && privateLegacyModule) {
-    void import(pathToFileURL(resolve(privateLegacyModule)).href)
-      .then(({ startSmartDashboard }) => startSmartDashboard(process.env.MONGO_URI))
-      .then(({ router }) => { analytics = router; })
-      .catch((error) => console.error("Smart Dashboard could not start:", error.name));
+  let analyticsConnection;
+  let analyticsStartup;
+  let stopping = false;
+  const legacyAnalyticsSelected = !phase3a && (!managedProduction || productionConfig.modes.analytics === "legacy");
+  let analyticsState = legacyAnalyticsSelected
+    ? process.env.SMART_DASHBOARD_ENABLED !== "true" ? "disabled" : "loading"
+    : "not_using_legacy_module";
+  if (legacyAnalyticsSelected && process.env.SMART_DASHBOARD_ENABLED === "true") {
+    analyticsStartup = import("./modules/smart-dashboard/index.mjs")
+      .then(({ startSmartDashboard }) => {
+        if (typeof startSmartDashboard !== "function") throw new TypeError("Smart Dashboard entry point is unavailable.");
+        return startSmartDashboard(process.env.MONGO_URI);
+      })
+      .then(async ({ router, connection }) => {
+        if (typeof router !== "function" || typeof connection?.close !== "function") {
+          await connection?.close();
+          throw new TypeError("Smart Dashboard did not return a router and connection.");
+        }
+        if (stopping) {
+          await connection.close();
+          return;
+        }
+        analytics = router;
+        analyticsConnection = connection;
+        analyticsState = "ready";
+        console.info("smart_dashboard_startup", JSON.stringify({ state: analyticsState }));
+      })
+      .catch((error) => {
+        analyticsState = "module_start_failed";
+        console.error("smart_dashboard_startup", JSON.stringify({ state: analyticsState, errorName: error?.name || "Error" }));
+      });
   }
   const app = createApp(process.env, biometrics?.router, (req, res, next) => {
     if (analytics) return analytics(req, res, next);
+    console.warn("smart_dashboard_unavailable", JSON.stringify({ method: req.method, route: req.path, state: analyticsState }));
     res.status(503).json({ error: "Smart Dashboard is unavailable." });
   }, managedGateway);
   if (local) app.locals.localDatabase = mongoose.connection.name;
   console.log(`MongoDB connected to ${mongoose.connection.name}${local ? " (local)" : ""}`);
 
-  app.listen(PORT, ...(phase3a ? ["127.0.0.1"] : []), () => {
+  const server = app.listen(PORT, ...(phase3a ? ["127.0.0.1"] : []), () => {
     console.log(`Server running on port ${PORT}`);
   });
+  let shutdownPromise;
+  const stop = () => {
+    if (shutdownPromise) return shutdownPromise;
+    stopping = true;
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+    const deadline = setTimeout(() => server.closeAllConnections(), 10_000);
+    deadline.unref();
+    let serverCloseError;
+    shutdownPromise = new Promise(resolve => {
+      server.close(error => { serverCloseError = error; resolve(); });
+    }).then(async () => {
+      clearTimeout(deadline);
+      await analyticsStartup;
+      const cleanup = await Promise.allSettled([
+        analyticsConnection?.close(),
+        biometrics?.close(),
+        mongoose.disconnect(),
+      ]);
+      const failure = serverCloseError || cleanup.find(result => result.status === "rejected")?.reason;
+      if (failure) throw failure;
+    }).catch(error => {
+      clearTimeout(deadline);
+      console.error("Starlit shutdown failed:", error.name);
+      process.exitCode = 1;
+    });
+    return shutdownPromise;
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
 }
 
 start().catch(async (error) => {
