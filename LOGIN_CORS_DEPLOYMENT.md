@@ -49,7 +49,7 @@ npm --prefix frontend run lint
 git diff --check
 ```
 
-- Backend: **48 tests passed**, zero failures/skips. Includes CORS and real MongoDB login, existing password/auth tests, biometric HMAC tampering/stale request rejection, signed employee lookup, real WebAuthn enrollment/authentication, attendance recording, outage retries, replay handling and production passkey origin checks.
+- Backend: **48 tests passed**, zero failures/skips at the time of this note. Includes CORS and real MongoDB login, existing password/auth tests, biometric HMAC tampering/stale request rejection, signed employee lookup, face attendance recording, outage retries, and replay handling.
 - Frontend production build: **passed**.
 - New login UI check: **passed**.
 - Existing attendance UI check: **passed**.
@@ -117,6 +117,6 @@ Expect each allowed preflight to return 204 with an exactly matching `Access-Con
 
 In Chrome DevTools → Network, enable Preserve log and open the authorized Vercel URL. Log in using an existing valid account privately. Check OPTIONS 204, POST `/api/auth/login` 200, the matching allow-origin header, dashboard entry, and authenticated requests using the returned bearer token. Check existing admin/superadmin permissions, logout, and an invalid login displaying the authentication error without a CORS failure. Never paste production credentials or JWTs into logs or this document.
 
-Use the existing SecureVerify enrollment/employee lookup workflow to confirm the canonical Starlit employee is returned. Confirm that existing enrollment and passkey/face authentication remain usable. A real check-in/check-out creates attendance records: perform that operational smoke test only through the normal authorized attendance workflow, not through diagnostic curl commands. HMAC headers, service secret and integration flags are unchanged.
+Use the existing employee lookup workflow to confirm the canonical Starlit employee is returned. Confirm that face enrollment and face-only check-in/check-out work. A real check-in/check-out creates attendance records: perform that operational smoke test only through the normal authorized attendance workflow, not through diagnostic curl commands. HMAC headers, service secret and integration flags are unchanged.
 
 If a 502/503/504 or network error occurs after deployment, inspect Render health/startup logs and MongoDB connectivity. A proxy-generated error may lack CORS headers; the confirmed allowlist bug does not rule out a separate later outage. Do not change secrets or reset accounts to diagnose CORS.

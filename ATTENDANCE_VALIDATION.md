@@ -19,7 +19,7 @@ Validated locally on November 16, 2026 with Node.js 24.21.0. Nothing was pushed 
 
 SecureVerify's face-model bundle produces Vite's non-blocking >500 kB chunk warning. Expected error-path logs from wrong-origin, missing-UV, and missing-JWT tests are not test failures.
 
-The cross-project test uses a temporary single-node MongoDB replica set, separate test databases, actual ES256 registration and signed WebAuthn assertions, and loopback HTTP services. It does not load project `.env` files. It covers signed-request failures, concurrent repeated delivery, duplicate check-in, checkout without check-in, out-of-order events, event-ID mutation, sequence gaps, overnight/month attribution, multiple sessions, report filtering/permissions, inactive/mismapped workers, canonical enrollment, single-use/expired/action-bound sessions, wrong origin, missing user verification, mismatch rejection, outage queues, sender database reconnection, and receiver-response-loss recovery. It verifies an existing production WorkEntry remains byte-for-byte unchanged.
+The cross-project test uses a temporary single-node MongoDB replica set, separate test databases, and loopback HTTP services. It does not load project `.env` files. It covers signed-request failures, concurrent repeated delivery, duplicate check-in, checkout without check-in, out-of-order events, event-ID mutation, sequence gaps, overnight/month attribution, multiple sessions, report filtering/permissions, inactive/mismapped workers, canonical enrollment, single-use/expired/action-bound face sessions, mismatch rejection, outage queues, sender database reconnection, and receiver-response-loss recovery. It verifies an existing production WorkEntry remains byte-for-byte unchanged.
 
 The local startup smoke test created only a dedicated `starlit_local` database/account on port 27018 and the local SecureVerify database/indexes. Its processes and preview servers were stopped. The local database files persist for the user's next run. No employees or attendance were seeded into those persistent databases.
 
@@ -35,7 +35,7 @@ These are not attendance failures. No compatibility export, production calculati
 
 The existing backend login-notification suite initially exposed a logger mismatch. The failure message now uses `console.error` instead of `console.log`, matching its existing safe-error assertion. Login, email payloads and password behavior are unchanged; that suite now passes.
 
-Physical camera capture, device prompts and human face accuracy were not automated. They require an interactive device check; virtual-authenticator success does not establish biometric accuracy or liveness.
+Physical camera capture and human face accuracy were not automated. They require an interactive device check; successful attendance API tests do not establish biometric accuracy or liveness.
 
 ## Files added or changed
 
@@ -103,4 +103,4 @@ Ignored local artifacts were also prepared: four `.env` files with random secret
 
 [LOCAL_ATTENDANCE.md](LOCAL_ATTENDANCE.md) contains exact startup commands, environment variables, API behavior, report rules and remaining security limitations. The local superadmin password is `LOCAL_ADMIN_PASSWORD` in Starlit `backend/.env`; the enrollment key is `ADMIN_ENROLL_KEY` in SecureVerify `backend/.env`. Neither is printed here.
 
-This remains a prototype: browser-generated descriptors are forgeable, robust liveness detection is absent, the face threshold is unvalidated, templates lack application encryption/retention controls, and enrollment uses a shared admin key. Passkeys do not reveal whether fingerprint, face or PIN was used. Stable Worker links prevent identity confusion, but renaming a linked employee ID requires an explicit mapping review/migration. Missing checkouts remain open and flagged rather than generating invented hours.
+This remains a prototype: browser-generated descriptors are forgeable, robust liveness detection is absent, the face threshold is unvalidated, templates lack application encryption/retention controls, and enrollment uses a shared admin key. Stable Worker links prevent identity confusion, but renaming a linked employee ID requires an explicit mapping review/migration. Missing checkouts remain open and flagged rather than generating invented hours.

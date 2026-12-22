@@ -12,7 +12,7 @@ function validateEvent(e) {
   if (!e || !/^[0-9a-f-]{36}$/i.test(e.eventId || '') || !mongoose.isObjectIdOrHexString(e.workerId) ||
       typeof e.employeeId !== 'string' || !e.employeeId.trim() || e.employeeId !== e.employeeId.trim().toUpperCase() ||
       !['CHECK_IN', 'CHECK_OUT'].includes(e.action) || !Number.isSafeInteger(e.sequence) || e.sequence < 1 ||
-      e.demoMode !== false || e.checks?.passkey !== true || e.checks?.face !== true ||
+      e.demoMode !== false || e.checks?.face !== true ||
       typeof e.verifiedAt !== 'string' || !Number.isFinite(Date.parse(e.verifiedAt)) ||
       new Date(e.verifiedAt).toISOString() !== e.verifiedAt || Date.parse(e.verifiedAt) > Date.now() + 30_000)
     throw Object.assign(new Error('Invalid attendance event.'), { status: 400 });
@@ -33,7 +33,7 @@ function transition(open, e, latestClosed) {
 async function ingest(e) {
   validateEvent(e);
   const payloadHash = crypto.createHash('sha256').update(JSON.stringify([
-    e.eventId, e.workerId, e.employeeId, e.sequence, e.action, e.verifiedAt, e.checks.passkey, e.checks.face, e.demoMode,
+    e.eventId, e.workerId, e.employeeId, e.sequence, e.action, e.verifiedAt, e.checks.face, e.demoMode,
   ])).digest('hex');
   // Retry duplicate-key races using a new transaction snapshot.
   for (let attempt = 0; attempt < 4; attempt++) {

@@ -12,11 +12,8 @@ function productionConfig(env = process.env) {
   const attendance = env.STARLIT_ATTENDANCE_MODE ?? "legacy";
   const analytics = env.STARLIT_ANALYTICS_MODE ?? "legacy";
   if (![attendance, analytics].every(value => modes.includes(value))) invalid("module routing");
-  const rpID = "frontend-seven-silk-lcv373ygdo.vercel.app";
   const controlBackend = "https://technovahub-control-staging.onrender.com";
-  const origins = "https://" + rpID;
   if (env.BIOMETRIC_INTEGRATION_ENABLED !== "true" || env.SMART_DASHBOARD_ENABLED !== "true" ||
-      env.BIOMETRIC_RP_ID !== rpID || env.BIOMETRIC_ORIGINS !== origins ||
       env.BIOMETRIC_MONGO_URI === undefined || !env.BIOMETRIC_SERVICE_SECRET || env.BIOMETRIC_SERVICE_SECRET.length < 32) invalid("legacy biometric compatibility");
   const host = env.PRODUCTION_ATLAS_HOST;
   const database = env.PRODUCTION_STARLIT_DB;
@@ -64,7 +61,7 @@ function productionConfig(env = process.env) {
   if (!['local', 'managed'].includes(policy)) invalid("STARLIT_POLICY_MODE");
   if (!websiteAccessDemo) policySigningKey = env.STARLIT_EXCHANGE_KEY;
   return { managed: attendance === "managed" || analytics === "managed", policy, websiteAccessDemo, policySigningKey, policyRequestSecret,
-    modes: { attendance, analytics }, rpID, origins: [origins], managedOrigin, issuerOrigin,
+    modes: { attendance, analytics }, managedOrigin, issuerOrigin,
     port: Number(env.PORT), productionHost: host, starlitDatabase: database,
     biometricHost, biometricDatabase };
 }

@@ -15,8 +15,6 @@ const demoEnvironment = () => ({
   STARLIT_POLICY_MODE: "managed",
   BIOMETRIC_INTEGRATION_ENABLED: "true",
   SMART_DASHBOARD_ENABLED: "true",
-  BIOMETRIC_RP_ID: "frontend-seven-silk-lcv373ygdo.vercel.app",
-  BIOMETRIC_ORIGINS: "https://frontend-seven-silk-lcv373ygdo.vercel.app",
   BIOMETRIC_SERVICE_SECRET: "b".repeat(64),
   PRODUCTION_ATLAS_HOST: starlitHost,
   PRODUCTION_STARLIT_DB: "test",

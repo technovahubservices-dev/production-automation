@@ -49,7 +49,7 @@ test('checked-in workers and work submission use verified MongoDB attendance onl
       const sequence = (sequences.get(worker.employeeId) || 0) + 1;
       sequences.set(worker.employeeId, sequence);
       const event = { eventId: crypto.randomUUID(), workerId: String(worker._id), employeeId: worker.employeeId,
-        sequence, action, verifiedAt, demoMode: false, checks: { passkey: true, face: true } };
+        sequence, action, verifiedAt, demoMode: false, checks: { face: true } };
       const route = '/api/attendance/biometric', raw = JSON.stringify(event), timestamp = String(Date.now());
       const signature = crypto.createHmac('sha256', process.env.BIOMETRIC_SERVICE_SECRET).update(canonical('POST', route, timestamp, raw)).digest('hex');
       const response = await fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-service-timestamp': timestamp, 'x-service-signature': signature }, body: raw });
@@ -93,7 +93,7 @@ test('checked-in workers and work submission use verified MongoDB attendance onl
       assert.equal((await submit('EMP001')).status, 409);
       const boundary = new Date('2025-01-01T18:29:59.000Z');
       await ingest({ eventId: crypto.randomUUID(), workerId: String(workers[1]._id), employeeId: 'EMP002', sequence: 1,
-        action: 'CHECK_IN', verifiedAt: boundary.toISOString(), demoMode: false, checks: { passkey: true, face: true } });
+        action: 'CHECK_IN', verifiedAt: boundary.toISOString(), demoMode: false, checks: { face: true } });
       assert.ok((await getCheckedInWorkers({ now: boundary })).some(w => w.employeeId === 'EMP002'));
       assert.ok(!(await getCheckedInWorkers({ now: new Date('2025-01-01T18:30:00.000Z') })).some(w => w.employeeId === 'EMP002'));
     });

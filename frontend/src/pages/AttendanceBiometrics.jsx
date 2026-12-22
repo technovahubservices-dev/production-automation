@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { startAuthentication, startRegistration, WebAuthnAbortService } from '@simplewebauthn/browser';
 import { authenticatedJson } from '../config/api';
 import { attachCamera, cameraError, hasVideoFrame } from '../utils/attendanceCamera';
 
@@ -104,7 +103,6 @@ export default function AttendanceBiometrics({ onRecorded, onSignInAgain }) {
       clearCamera(cameraAttempt, stream);
       if (request.current) {
         request.current.abort();
-        WebAuthnAbortService.cancelCeremony();
       }
     };
   }, [requireSignIn]);
@@ -248,9 +246,7 @@ export default function AttendanceBiometrics({ onRecorded, onSignInAgain }) {
 
   const verify = action => run(async (selectedEmployee, send, signal) => {
     const target = { ...selectedEmployee, action };
-    const { sessionId, ...optionsJSON } = await send('/passkey/auth/options', target);
-    const response = await startAuthentication({ optionsJSON });
-    await send('/passkey/auth/verify', { ...target, sessionId, response });
+    const { sessionId } = await send('/face/session', target);
     const faceDescriptor = await captureDescriptor();
     let result;
     try {
@@ -273,13 +269,6 @@ export default function AttendanceBiometrics({ onRecorded, onSignInAgain }) {
       setMessage(result.message);
       stopCamera();
     }
-  });
-
-  const register = () => run(async (selectedEmployee, send, signal) => {
-    const { sessionId, ...optionsJSON } = await send('/passkey/register/options', selectedEmployee);
-    const response = await startRegistration({ optionsJSON });
-    const result = await send('/passkey/register/verify', { ...selectedEmployee, sessionId, response });
-    if (!signal.aborted) setMessage(result.message);
   });
 
   const locked = busy || pending;
@@ -337,7 +326,7 @@ export default function AttendanceBiometrics({ onRecorded, onSignInAgain }) {
             setMode(mode === 'enroll' ? 'attendance' : 'enroll'); setMessage(''); setError(''); setAttendance(null);
           }}>{mode === 'enroll' ? 'Back to attendance' : employee?.enrolled ? 'Replace face' : 'Enroll Face'}</button>
         </div>
-        <p>{mode === 'enroll' ? 'Capture the employee’s face, then register their passkey on the device they will use.' : 'Start the camera and enter the Employee ID, then have the employee present their passkey and face to record attendance.'}</p>
+        <p>{mode === 'enroll' ? 'Capture the employee’s face for enrollment.' : 'Start the camera and enter the Employee ID, then have the employee present their face to record attendance.'}</p>
         <div className="attendanceControls attendanceBiometricActions">
           {mode === 'enroll' ? <>
             <button type="button" className="attendancePrimary" disabled={!ready} onClick={() => {
@@ -347,7 +336,6 @@ export default function AttendanceBiometrics({ onRecorded, onSignInAgain }) {
             <button type="button" className="attendancePrimary" disabled={!ready || !employee?.enrolled} onClick={() => verify('CHECK_IN')}>Check In</button>
             <button type="button" disabled={!ready || !employee?.enrolled} onClick={() => verify('CHECK_OUT')}>Check Out</button>
           </>}
-          {employee?.enrolled && <button type="button" disabled={locked} onClick={register}>Register employee passkey</button>}
         </div>
         {busy && <p role="status">Verification in progress…</p>}
         {error && <p role="alert">{error}</p>}

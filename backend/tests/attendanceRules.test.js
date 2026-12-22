@@ -24,7 +24,8 @@ test('duplicate and unmatched actions fail closed', () => {
   assert.equal(transition(null, { action: 'CHECK_IN', verifiedAt: '2024-01-01' }, { checkOut: '2024-01-02' }).code, 'OUT_OF_ORDER');
 });
 test('untrusted attendance payloads cannot bypass required checks', () => {
-  const event = { eventId: require('node:crypto').randomUUID(), workerId: '012345678901234567890123', employeeId: 'EMP001', sequence: 1, action: 'CHECK_IN', verifiedAt: '2024-01-01T00:00:00.000Z', checks: { passkey: true, face: true }, demoMode: false };
+  const event = { eventId: require('node:crypto').randomUUID(), workerId: '012345678901234567890123', employeeId: 'EMP001', sequence: 1, action: 'CHECK_IN', verifiedAt: '2024-01-01T00:00:00.000Z', checks: { face: true }, demoMode: false };
   assert.doesNotThrow(() => validateEvent(event));
-  for (const bad of [{ demoMode: true }, { sequence: 0 }, { checks: { passkey: false, face: true } }, { verifiedAt: 'bad' }, { action: 'DELETE' }, { workerId: 'wrong' }]) assert.throws(() => validateEvent({ ...event, ...bad }));
+  assert.throws(() => validateEvent({ ...event, checks: { face: false } }));
+  for (const bad of [{ demoMode: true }, { sequence: 0 }, { checks: {} }, { verifiedAt: 'bad' }, { action: 'DELETE' }, { workerId: 'wrong' }]) assert.throws(() => validateEvent({ ...event, ...bad }));
 });

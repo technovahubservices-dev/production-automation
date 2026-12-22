@@ -6,7 +6,7 @@ Attendance is separate from production WorkEntries. This integration does not ch
 
 ## Prerequisites and first setup
 
-Use Node.js 22.12+ (tested with 24.21), npm, PowerShell, a supported WebAuthn browser/device, and a camera. Keep both repositories beside one another as `production-automation` and `biometric`.
+Use Node.js 22.12+ (tested with 24.21), npm, PowerShell, a supported browser, and a camera. Keep both repositories beside one another as `production-automation` and `biometric`.
 
 From PowerShell:
 
@@ -84,9 +84,9 @@ Set-Location C:\Users\Admin\Desktop\biometric
 powershell -ExecutionPolicy Bypass -File scripts/download-models.ps1
 ```
 
-Open Starlit at `http://localhost:5173` and SecureVerify at `http://localhost:5174/biometric/`. Use **localhost**, not an interchangeable IP hostname, for WebAuthn origin consistency. SecureVerify loads models from `/biometric/models`.
+Open Starlit at `http://localhost:5173` and SecureVerify at `http://localhost:5174/biometric/`. Use **localhost** consistently for local development. SecureVerify loads models from `/biometric/models`.
 
-Login as `superadmin`; retrieve its password from `LOCAL_ADMIN_PASSWORD` in Starlit's local `.env`. Create employees through **Workers**. In SecureVerify, choose **Employee enrollment**, enter an existing active employee ID and the `ADMIN_ENROLL_KEY` from its local `.env`, start the camera, enroll the face, and register the employee's passkey. Starlit's canonical name replaces the supplied name. Only an authorized enrollment can link a previously standalone SecureVerify employee to Starlit.
+Login as `superadmin`; retrieve its password from `LOCAL_ADMIN_PASSWORD` in Starlit's local `.env`. Create employees through **Workers**. In Attendance, enter an active Employee ID, choose **Enroll Face**, start the camera, and enroll one face. Starlit's Workers record supplies the canonical employee name and identity mapping.
 
 Select **Check In** or **Check Out**, then verify. **Verify identity only** preserves standalone verification without attendance writes. A verified identity can still have a rejected attendance action; read the attendance confirmation separately. Pending delivery is retried automatically and the receipt is polled while visible.
 
@@ -122,9 +122,9 @@ Starlit:
 - `POST /api/attendance/biometric`: service-authenticated attendance ingestion.
 - `GET /api/attendance?date=YYYY-MM-DD` or `?month=YYYY-MM`: existing user JWT, with optional `employeeId` and `status`. Server enforces role/date restrictions.
 
-SecureVerify retains its enrollment/passkey/face/audit API. Options now return `sessionId`; verify requests must include that session ID and the same employee/action. Register endpoints both require `x-admin-key`. `GET /api/attendance/receipt/:id` accepts a high-entropy scoped bearer receipt, so receipt IDs must be treated as private.
+Starlit's face attendance verification uses a short-lived, single-use session bound to the authenticated operator, active Worker, Employee ID, and check-in/check-out action. `GET /api/attendance/receipt/:id` accepts a high-entropy scoped bearer receipt, so receipt IDs must be treated as private.
 
-Service requests use HMAC-SHA256 over destination label, method, exact path, timestamp, and exact body. Signatures expire after 60 seconds; retries get a fresh signature but retain the original event ID, verification time, and sequence. HTTP is permitted only to loopback; remote service URLs must use HTTPS. No face templates or passkey credentials are transmitted to Starlit.
+Service requests use HMAC-SHA256 over destination label, method, exact path, timestamp, and exact body. Signatures expire after 60 seconds; retries get a fresh signature but retain the original event ID, verification time, and sequence. HTTP is permitted only to loopback; remote service URLs must use HTTPS. Face templates are not transmitted to the attendance receiver.
 
 Each employee's events are transactionally numbered and persisted with verification. The worker's delivery lease and sequence checks prevent checkout overtaking check-in. A lost response is safe: Starlit returns the stored event outcome and rejects event-ID reuse with changed data. Rejected business actions consume their sequence and are shown to the user; transport/configuration failures remain pending with exponential backoff capped at 60 seconds. Pending receipts are not TTL-deleted. Permanent mapping/configuration conflicts must be reviewed; do not reset counters or delete receipts to unblock them.
 
@@ -135,7 +135,7 @@ Set-Location C:\Users\Admin\Desktop\production-automation
 npm --prefix backend test
 ```
 
-The cross-project integration test expects both sibling checkouts and their backend dependencies. It creates temporary databases in its own isolated replica set, uses real ES256 WebAuthn registration/assertions, and never loads either `.env`. MongoDB is downloaded on first run. Use the frontend's own working directory for Vite-based tests:
+The cross-project integration test expects both sibling checkouts and their backend dependencies. It creates temporary databases in its own isolated replica set and never loads either `.env`. MongoDB is downloaded on first run. Use the frontend's own working directory for Vite-based tests:
 
 ```powershell
 Set-Location C:\Users\Admin\Desktop\production-automation\frontend
@@ -149,8 +149,8 @@ Set-Location C:\Users\Admin\Desktop\biometric\frontend
 npm run build
 ```
 
-See `ATTENDANCE_VALIDATION.md` for results and existing stale-test failures. Physical camera/authenticator operation still needs an interactive check on the employee device.
+See `ATTENDANCE_VALIDATION.md` for results. Physical camera operation still needs an interactive check on the employee device.
 
 ## Remaining biometric limitations
 
-Face descriptors are still computed in the browser and can be forged; comparing them on the server does not establish camera authenticity. There is no robust liveness/presentation-attack detection. The 0.48 threshold has not been validated for a real workforce. Passkeys require user verification but cannot prove whether the device used fingerprint, face, or PIN. Enrollment still uses a shared admin key rather than per-administrator identity, consent, or review. Templates are not application-encrypted at rest, and automated retention/deletion and account recovery are not implemented. Backend clocks must be synchronized. Do not treat this prototype as payroll-grade proof of presence or production biometric access control.
+Face descriptors are still computed in the browser and can be forged; comparing them on the server does not establish camera authenticity. There is no robust liveness/presentation-attack detection. The 0.48 threshold has not been validated for a real workforce. Enrollment still uses a shared admin key rather than per-administrator identity, consent, or review. Templates are not application-encrypted at rest, and automated retention/deletion and account recovery are not implemented. Backend clocks must be synchronized. Do not treat this prototype as payroll-grade proof of presence or production biometric access control.

@@ -10,8 +10,7 @@ const { SUPPORT_MESSAGE, WEBSITE_SUPPORT_MESSAGE } = require("./clientAccess");
 
 const routePaths = {
   GET: new Set(["/", "/employees", "/checked-in-workers", "/verification/status", "/verification/enrollment"]),
-  POST: new Set(["/verification/enroll", "/verification/passkey/register/options", "/verification/passkey/register/verify",
-    "/verification/passkey/auth/options", "/verification/passkey/auth/verify", "/verification/face/verify"]),
+  POST: new Set(["/verification/enroll", "/verification/face/session", "/verification/face/verify"]),
 };
 const hash = value => createHash("sha256").update(value).digest("hex");
 const unavailable = () => Object.assign(new Error("TechnovaHub is temporarily unavailable. Please retry."), { status: 503 });
@@ -36,10 +35,13 @@ function createManagedGateway(env, fetchRequest = fetch) {
   let renewal;
   let resolveManagedPolicy;
 
-  async function request(url, options, { signal, timeout = 7000 } = {}) {
+  async function request(url, options, { signal, timeout = 7000, diagnostic } = {}) {
     try {
       return await fetchRequest(url, { ...options, redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) });
-    } catch {
+    } catch (error) {
+      if (diagnostic) throw Object.assign(unavailable(), {
+        policyStage: error.name === "TimeoutError" ? "control_timeout" : "control_transport",
+      });
       throw unavailable();
     }
   }
@@ -184,15 +186,35 @@ function createManagedGateway(env, fetchRequest = fetch) {
   async function access(req) {
     if (production?.policy === "managed") {
       const { controlPolicy } = require("./controlPolicy");
+      const requestId = randomUUID();
+      if (req?.res && !req.res.headersSent) req.res.set("X-Policy-Request-ID", requestId);
+      if (!User.db.db) {
+        console.warn("website_policy_refresh", JSON.stringify({ requestId, stage: "policy_cache_connection", status: 503 }));
+        throw unavailable();
+      }
       resolveManagedPolicy ??= controlPolicy({ collection: User.db.db.collection("controlpolicies"), issuer: issuer + "/starlit/policy",
         key: production.policySigningKey, audience: production.websiteAccessDemo ? "starlit-website-access-demo" : "starlit-production",
-        async pull(nonce) {
+        async pull(nonce, requestId) {
           const token = production.websiteAccessDemo ? production.policyRequestSecret : gatewaySecret;
-          const reply = await request(issuer + "/starlit/policy", json({ nonce }, token));
-          if (!reply.ok) throw unavailable();
-          return reply.json();
+          const endpoint = issuer + "/starlit/policy";
+          const requestOptions = json({ nonce }, token);
+          requestOptions.headers["X-Request-ID"] = requestId;
+          const timeout = production.websiteAccessDemo ? 75_000 : 7000;
+          console.info("website_policy_refresh", JSON.stringify({
+            requestId, stage: "control_request", method: "POST", endpoint: new URL(endpoint).pathname, timeoutMs: timeout,
+          }));
+          const reply = await request(endpoint, requestOptions, { timeout, diagnostic: true });
+          if (!reply.ok) {
+            console.warn("website_policy_refresh", JSON.stringify({ requestId, stage: "control_response", status: reply.status }));
+            throw Object.assign(unavailable(), { policyStage: "control_http", status: reply.status });
+          }
+          console.info("website_policy_refresh", JSON.stringify({ requestId, stage: "control_response", status: reply.status }));
+          try { return await reply.json(); }
+          catch (error) {
+            throw Object.assign(unavailable(), { policyStage: error.name === "TimeoutError" ? "control_timeout" : "response_json" });
+          }
         } });
-      return resolveManagedPolicy();
+      return resolveManagedPolicy(requestId);
     }
     if (production) return require("./clientAccess").getClientAccess();
     const reply = await managed(req, "/starlit/access");

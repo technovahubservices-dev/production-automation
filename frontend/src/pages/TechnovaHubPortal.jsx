@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity, ArrowRight, BookOpen, BriefcaseBusiness, Check, CircleHelp, Clock3, Code2,
-  Eye, EyeOff, Fingerprint, Gauge, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu,
+  Eye, EyeOff, Gauge, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, ScanFace,
   RefreshCw, ShieldCheck, User, X,
 } from "lucide-react";
 import { API_URL } from "../config/api";
@@ -235,7 +235,7 @@ function TechnovaLogin({ onLogin }) {
 
 function Dashboard({ go, user }) {
   const cards = [
-    ["Biometric Attendance", Fingerprint, "Face verification and attendance reporting."],
+    ["Biometric Attendance", ScanFace, "Face attendance and reporting."],
     ["Production Analytics", BriefcaseBusiness, "Workbook analytics, records, and reports."],
     ["Active API Tokens", KeyRound, "Token issuance is unavailable."],
     ["Total API Requests", Activity, "Requests are not being tracked."],
@@ -302,7 +302,7 @@ function ApiManagement() {
 }
 
 const moduleDefinitions = [
-  ["attendance", "Biometric Attendance", "Face verification, passkey check-in and check-out, and attendance reporting.", Fingerprint],
+  ["attendance", "Biometric Attendance", "Face check-in and check-out, and attendance reporting.", ScanFace],
   ["analytics", "Production Analytics Dashboard", "Workbook upload, analytics, records and reports.", Gauge],
 ];
 const indiaToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
