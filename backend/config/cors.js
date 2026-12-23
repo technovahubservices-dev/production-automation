@@ -3,6 +3,7 @@ const productionOrigins = [
   'https://www.technovahub.in',
   'https://frontend-seven-silk-lcv373ygdo.vercel.app',
   'https://frontend-git-release-productio-4b4f2f-technovaservices-projects.vercel.app',
+  'https://frontend-prvzyvk2z-technovaservices-projects.vercel.app',
   'https://technovahub-portal-staging.vercel.app',
 ];
 

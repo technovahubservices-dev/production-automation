@@ -4,10 +4,10 @@ const { corsOptions } = require('../config/cors');
 
 test('Starlit CORS accepts exact production origins and originless service calls', () => {
   const options = corsOptions({ NODE_ENV: 'production' });
-  for (const origin of [undefined, 'https://technovahub.in', 'https://www.technovahub.in', 'https://frontend-seven-silk-lcv373ygdo.vercel.app', 'https://frontend-git-release-productio-4b4f2f-technovaservices-projects.vercel.app']) {
+  for (const origin of [undefined, 'https://technovahub.in', 'https://www.technovahub.in', 'https://frontend-seven-silk-lcv373ygdo.vercel.app', 'https://frontend-git-release-productio-4b4f2f-technovaservices-projects.vercel.app', 'https://frontend-prvzyvk2z-technovaservices-projects.vercel.app']) {
     options.origin(origin, (error, allowed) => { assert.equal(error, null); assert.equal(allowed, true); });
   }
-  for (const origin of ['http://localhost:5173', 'http://localhost:5174', 'https://technovahub.in.evil.test', 'https://frontend-seven-silk-lcv373ygdo.vercel.app.evil.test', 'https://frontend-git-release-productio-4b4f2f-technovaservices-projects.vercel.app.evil.test', 'https://other.vercel.app', 'https://evil.test', 'null']) {
+  for (const origin of ['http://localhost:5173', 'http://localhost:5174', 'https://technovahub.in.evil.test', 'https://frontend-seven-silk-lcv373ygdo.vercel.app.evil.test', 'https://frontend-git-release-productio-4b4f2f-technovaservices-projects.vercel.app.evil.test', 'https://frontend-prvzyvk2z-technovaservices-projects.vercel.app.evil.test', 'https://other.vercel.app', 'https://evil.test', 'null']) {
     options.origin(origin, error => assert.equal(error.status, 403));
   }
   for (const origin of ['http://localhost:5173', 'http://localhost:5174']) {
@@ -47,7 +47,7 @@ test('production HTTP stack: CORS, preflight, MongoDB login and JWT permissions'
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const origins = ['https://technovahub.in', 'https://www.technovahub.in', 'https://frontend-seven-silk-lcv373ygdo.vercel.app', 'https://frontend-git-release-productio-4b4f2f-technovaservices-projects.vercel.app'];
+  const origins = ['https://technovahub.in', 'https://www.technovahub.in', 'https://frontend-seven-silk-lcv373ygdo.vercel.app', 'https://frontend-git-release-productio-4b4f2f-technovaservices-projects.vercel.app', 'https://frontend-prvzyvk2z-technovaservices-projects.vercel.app'];
   function checkCors(response, origin) {
     assert.equal(response.headers.get('access-control-allow-origin'), origin);
     assert.match(response.headers.get('vary'), /Origin/);
