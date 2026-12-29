@@ -35,7 +35,7 @@ function Login({ onLogin }) {
 
       const data = await response.json();
 
-      if (!response.ok || !data.success) {
+      if (!response.ok || !data.success || typeof data.token !== "string" || !/^[!-~]+$/.test(data.token) || !data.user?.role) {
         throw new Error(data.message || "Login failed.");
       }
 

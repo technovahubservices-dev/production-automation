@@ -25,36 +25,20 @@ import Login from "./pages/Login";
 import TechnovaHubPortal from "./pages/TechnovaHubPortal";
 import { SettingsProvider } from "./context/SettingsContext";
 import { API_URL } from "./config/api";
+import { monitorAccess } from "./config/session";
 
 import "./App.css";
 
 const CLIENT_ACCESS_MESSAGE = "Access to this module is restricted. Please contact TechnovaHub support.";
 const WEBSITE_ACCESS_MESSAGE = "Access to this website is restricted. Please contact TechnovaHub support.";
 
-function useClientAccess(token) {
-  const [state, setState] = useState({ loading: true, websiteActive: false, modules: {}, error: false, retrying: false });
+function useClientAccess(token, onExpired) {
+  const [state, setState] = useState(null);
   useEffect(() => {
-    if (!token) { setState({ loading: false, websiteActive: false, modules: {}, error: true, retrying: false }); return; }
-    let alive = true;
-    let timer;
-    const load = async () => {
-      try {
-        const response = await fetch(`${API_URL}/api/client-access/status`, {
-          headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
-        });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok || !result.success) throw new Error("Access status unavailable");
-        if (alive) setState({ loading: false, websiteActive: result.data.effectiveStatus === "active", modules: result.data.modules || {}, error: false, retrying: false });
-      } catch {
-        if (alive) setState(previous => ({ ...previous, loading: false, error: true, retrying: true }));
-      } finally {
-        if (alive) timer = window.setTimeout(load, 10_000);
-      }
-    };
-    load();
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, [token]);
-  return state;
+    if (!token) return;
+    return monitorAccess(window, API_URL, token, access => setState({ token, ...access }), onExpired);
+  }, [token, onExpired]);
+  return state?.token === token ? state : { loading: true, modules: {} };
 }
 
 const IntelligenceDashboard = lazy(() => import("./pages/Dashboard"));
@@ -71,12 +55,10 @@ function StarlitApp() {
     const savedUser = localStorage.getItem("user");
     const token = localStorage.getItem("token");
 
-    if (!savedUser || !token) {
-      return null;
-    }
-
     try {
-      return JSON.parse(savedUser);
+      const account = JSON.parse(savedUser);
+      if (!account?.role || !token || !/^[!-~]+$/.test(token)) throw new Error("Invalid session");
+      return account;
     } catch {
       localStorage.removeItem("user");
       localStorage.removeItem("token");
@@ -145,6 +127,12 @@ function StarlitApp() {
   // LOGOUT
   // =====================================================
 
+  const showLogin = useCallback(() => {
+    setUser(null);
+    setSelectedDepartment(null);
+    setCurrentPage("overview");
+  }, []);
+
   const handleLogout = useCallback(() => {
     const token = localStorage.getItem("token");
     if (token?.startsWith("st3a_")) {
@@ -155,12 +143,19 @@ function StarlitApp() {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
 
-    setUser(null);
-    setSelectedDepartment(null);
-    setCurrentPage("overview");
+    showLogin();
+  }, [showLogin]);
+
+  useEffect(() => {
+    // Re-read the user and token together after sign-in or logout in another tab.
+    const syncSession = event => {
+      if (event.storageArea === localStorage && (event.key === "token" || event.key === null)) window.location.reload();
+    };
+    window.addEventListener("storage", syncSession);
+    return () => window.removeEventListener("storage", syncSession);
   }, []);
 
-  const clientAccess = useClientAccess(localStorage.getItem("token"));
+  const clientAccess = useClientAccess(user && localStorage.getItem("token"), showLogin);
   const moduleByPage = { "smart-dashboard": "analytics", attendance: "attendance" };
   const pageModule = moduleByPage[visiblePage];
   const pageAllowed = !pageModule || clientAccess.modules[pageModule] === true;
@@ -213,7 +208,11 @@ function StarlitApp() {
   }
 
   if (clientAccess.loading) return <main className="accessGate" role="status">Checking your Starlit access…</main>;
-  if (!clientAccess.websiteActive && clientAccess.retrying) return <main className="accessGate" role="status"><LockKeyhole size={22} /> Checking your Starlit access. Retrying automatically… <button type="button" onClick={() => window.location.reload()}>Retry now</button></main>;
+  if (clientAccess.error) return <main className="accessGate" role="status"><LockKeyhole size={22} />
+    {clientAccess.retrying ? "Checking your Starlit access. Retrying automatically…" : "Starlit access could not be verified."}
+    <button type="button" onClick={() => window.location.reload()}>Retry now</button>
+    <button type="button" onClick={handleLogout}>Log out</button>
+  </main>;
   if (!clientAccess.websiteActive) return <main className="accessRestricted"><div><LockKeyhole size={28} /><span>STARLIT ACCESS</span><h1>Website access restricted</h1><p>{WEBSITE_ACCESS_MESSAGE}</p><button type="button" onClick={() => window.location.reload()}>Retry</button><button type="button" className="accessLogout" onClick={handleLogout}>Log out</button></div></main>;
 
   // =====================================================

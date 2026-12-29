@@ -3,6 +3,7 @@ const { pipeline } = require("node:stream/promises");
 const express = require("express");
 const { createHash, randomBytes, randomUUID } = require("node:crypto");
 const jwt = require("jsonwebtoken");
+const { verifyLoginToken } = require("./loginToken");
 const { rateLimit } = require("express-rate-limit");
 const User = require("../models/User");
 const Worker = require("../models/Worker");
@@ -144,9 +145,9 @@ function createManagedGateway(env, fetchRequest = fetch) {
   async function protect(req, res, next) {
     try {
       if (production) {
-        const raw = /^Bearer (.+)$/.exec(req.get("Authorization") || "")?.[1];
-        if (!raw) return authenticationRequired(res);
-        const claims = jwt.verify(raw, env.JWT_SECRET, { algorithms: ["HS256"] });
+        const login = verifyLoginToken(req.get("Authorization"), env.JWT_SECRET);
+        if (!login || !Number.isFinite(login.claims.exp)) return authenticationRequired(res);
+        const { raw, claims } = login;
         const user = await User.findById(claims.id).select("-password");
         if (!user || !user.active || user.role !== claims.role || (claims.version ?? 0) !== (user.sessionVersion ?? 0)) return authenticationRequired(res);
         const revoked = await User.db.db.collection("starlitrevocations").findOne({ _id: hash(raw), expiresAt: { $gt: new Date() } });
@@ -219,6 +220,7 @@ function createManagedGateway(env, fetchRequest = fetch) {
     if (production) return require("./clientAccess").getClientAccess();
     const reply = await managed(req, "/starlit/access");
     if (reply.status === 401) throw Object.assign(new Error("Sign in again to continue."), { status: 401 });
+    if (reply.status === 403) throw Object.assign(new Error(WEBSITE_SUPPORT_MESSAGE), { status: 403 });
     if (!reply.ok) throw unavailable();
     return (await reply.json()).data;
   }

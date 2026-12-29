@@ -1,4 +1,4 @@
-const jwt = require("jsonwebtoken");
+const { verifyLoginToken } = require("../services/loginToken");
 const User = require("../models/User");
 
 // ======================================================
@@ -8,9 +8,8 @@ const User = require("../models/User");
 const protect = async (req, res, next) => {
   if (req.app?.locals.managedGateway) return req.app.locals.managedGateway.protect(req, res, next);
   try {
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    const login = verifyLoginToken(req.headers.authorization, process.env.JWT_SECRET);
+    if (!login) {
       return res.status(401).json({
         success: false,
         code: "AUTHENTICATION_REQUIRED",
@@ -18,14 +17,7 @@ const protect = async (req, res, next) => {
       });
     }
 
-    const token = authHeader.split(" ")[1];
-
-    const decoded = jwt.verify(
-      token,
-      process.env.JWT_SECRET
-    );
-
-    const user = await User.findById(decoded.id).select(
+    const user = await User.findById(login.claims.id).select(
       "-password"
     );
 
@@ -47,11 +39,10 @@ const protect = async (req, res, next) => {
     req.user = user;
 
     next();
-  } catch (error) {
-    return res.status(401).json({
+  } catch {
+    return res.status(503).json({
       success: false,
-      code: "AUTHENTICATION_REQUIRED",
-      message: "Invalid or expired login session.",
+      message: "Login verification is temporarily unavailable.",
     });
   }
 };
