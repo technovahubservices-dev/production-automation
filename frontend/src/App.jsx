@@ -25,6 +25,7 @@ import Login from "./pages/Login";
 import TechnovaHubPortal from "./pages/TechnovaHubPortal";
 import { SettingsProvider } from "./context/SettingsContext";
 import { API_URL } from "./config/api";
+import { appPath, appRoot, pathWithinApp } from "./config/paths";
 
 import "./App.css";
 
@@ -60,7 +61,7 @@ function useClientAccess(token) {
 const IntelligenceDashboard = lazy(() => import("./pages/Dashboard"));
 const SmartDashboard = lazy(() => import("./features/smart-dashboard/SmartDashboard"));
 const smartPath = "/smart-dashboard";
-const isSmartPath = () => window.location.pathname.replace(/\/$/, "") === smartPath;
+const isSmartPath = () => pathWithinApp() === smartPath;
 
 function StarlitApp() {
   // =====================================================
@@ -108,26 +109,26 @@ function StarlitApp() {
 
   useEffect(() => {
     if (user && !smartDashboardAllowed && smartRoute) {
-      window.history.replaceState(null, "", "/");
+      window.history.replaceState(null, "", appRoot());
       setSmartRoute(false);
     }
   }, [user, smartDashboardAllowed, smartRoute]);
 
   const denySmartDashboard = useCallback(() => {
     if (localStorage.getItem("token")?.startsWith("st3a_") || !isSmartPath()) return;
-    window.history.replaceState(null, "", "/");
+    window.history.replaceState(null, "", appRoot());
     setSmartRoute(false);
   }, []);
 
   const leaveSmartDashboard = () => {
     if (!isSmartPath()) return;
-    window.history.pushState(null, "", "/");
+    window.history.pushState(null, "", appRoot());
     setSmartRoute(false);
   };
 
   const openSmartDashboard = () => {
     if (!smartDashboardAllowed || isSmartPath()) return;
-    window.history.pushState(null, "", smartPath);
+    window.history.pushState(null, "", appPath(smartPath));
     setSmartRoute(true);
   };
 
@@ -556,7 +557,7 @@ function StarlitApp() {
 }
 
 function App() {
-  const path = window.location.pathname.replace(/\/$/, "") || "/";
+  const path = pathWithinApp();
   if (import.meta.env.VITE_STARLIT_PHASE3A !== "true" && (path === "/technovahub" || path.startsWith("/technovahub/"))) return <TechnovaHubPortal />;
   return <SettingsProvider><StarlitApp /></SettingsProvider>;
 }
